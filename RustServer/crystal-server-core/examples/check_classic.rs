@@ -1,4 +1,6 @@
 //! 核查原表和运行时可达内容。传第二个参数时另存逐行报告，方便比对自有数据。
+#[path = "check_classic/bosses.rs"]
+mod bosses;
 #[path = "check_classic/dialogues.rs"]
 mod dialogues;
 #[path = "check_classic/quests.rs"]
@@ -125,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|(_, name, image, title)| (name, (image, title)))
         .collect();
     let mut checked = BTreeSet::new();
-    for m in &data.monster_infos {
+    for m in &db.monster_infos {
         if let Some(&(image, title)) = labels.get(m.name.as_str()) {
             assert_eq!(image, m.image, "怪物 {} 图号变化", m.name);
             assert_eq!(display(Kind::Monster, m.index, &m.name), title);
@@ -207,6 +209,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .obtainable_items(&spawns.iter().copied().collect())
         .into_iter()
         .collect::<BTreeSet<_>>();
+    if let Some(id) = obtainable
+        .iter()
+        .find(|&&id| db.get_item_info(id).is_none())
+    {
+        return Err(format!("掉落仍引用已屏蔽物品 {id}").into());
+    }
     let mut sources = Vec::new();
     for q in &db.quest_infos {
         for item in &q.item_tasks {

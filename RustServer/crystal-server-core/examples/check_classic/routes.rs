@@ -284,6 +284,11 @@ pub fn audit(
     }
     audit_mining(db, root, out, &grids, &seen)?;
     audit_sabuk(db, out, &grids, &seen)?;
+    super::bosses::audit(db, out, |map, x, y| {
+        let room = grids[&map].at(x, y);
+        room != 0 && seen.contains(&(map, room))
+    })
+    .map_err(io::Error::other)?;
     let reached = seen.iter().map(|&(id, _)| id).collect::<BTreeSet<_>>();
     let isolated: Vec<_> = db
         .map_infos

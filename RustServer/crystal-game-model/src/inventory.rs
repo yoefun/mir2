@@ -1,5 +1,45 @@
 //! 双端共用物品规则，格号对应 Shared/Enums.cs。
 
+use crate::stats::{Stat, Stats};
+
+/// Shared.RequiredType。上限条件比较人物的属性上限，下限条件只看保底值。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Requirement {
+    Level,
+    MaxLevel,
+    Attribute(Stat),
+}
+
+impl Requirement {
+    pub fn from_id(id: u8) -> Option<Self> {
+        use Stat::*;
+        Some(match id {
+            0 => Self::Level,
+            6 => Self::MaxLevel,
+            1..=5 => Self::Attribute([MaxAC, MaxMAC, MaxDC, MaxMC, MaxSC][usize::from(id - 1)]),
+            7..=11 => Self::Attribute([MinAC, MinMAC, MinDC, MinMC, MinSC][usize::from(id - 7)]),
+            // 与 HumanObject 的两个 switch 一致，缺少定义的条件不追加限制。
+            _ => return None,
+        })
+    }
+
+    pub fn value(self, level: u16, stats: &Stats) -> i32 {
+        match self {
+            Self::Level | Self::MaxLevel => i32::from(level),
+            Self::Attribute(stat) => stats.get(stat),
+        }
+    }
+
+    pub fn met(self, amount: u8, level: u16, stats: &Stats) -> bool {
+        let current = self.value(level, stats);
+        if self == Self::MaxLevel {
+            current <= i32::from(amount)
+        } else {
+            current >= i32::from(amount)
+        }
+    }
+}
+
 /// 经典版不开放腰带、靴子、宝石和坐骑。右手镯格也可以放护身符。
 pub fn wear_slots(kind: u8) -> &'static [usize] {
     match kind {
@@ -103,4 +143,33 @@ fn classic_wear_slots_and_stack_weight_follow_item_types() {
     assert_eq!(item_weight(8, 3, 100), 3);
     assert_eq!(item_weight(13, 3, 100), 300);
     assert_eq!(item_weight(1, 255, u16::MAX), 16_711_425);
+}
+
+#[test]
+fn shared_requirements_distinguish_attribute_bounds_and_max_level() {
+    use Stat::*;
+    let mut values = Stats::default();
+    for (k, stat) in [
+        MaxAC, MaxMAC, MaxDC, MaxMC, MaxSC, MinAC, MinMAC, MinDC, MinMC, MinSC,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = k as u8 + if k < 5 { 1 } else { 2 };
+        let amount = 10 + id;
+        let req = Requirement::from_id(id).unwrap();
+        assert_eq!(req, Requirement::Attribute(stat));
+        values.set(stat, i32::from(amount));
+        assert_eq!(req.value(40, &values), i32::from(amount));
+        assert!(req.met(amount, 40, &values));
+        assert!(!req.met(amount + 1, 40, &values));
+    }
+    for (id, lower, upper) in [(0, false, true), (6, true, false)] {
+        let req = Requirement::from_id(id).unwrap();
+        assert_eq!(req.met(40, 39, &values), lower);
+        assert!(req.met(40, 40, &values));
+        assert_eq!(req.met(40, 41, &values), upper);
+    }
+    assert_eq!(Requirement::from_id(12), None);
+    assert_eq!(Requirement::from_id(255), None);
 }

@@ -4,6 +4,7 @@ use crystal_game_model::classic;
 use crystal_shared_proto::item_types::ItemInfoData;
 use std::collections::HashSet;
 
+mod encounters;
 mod equipment;
 mod routes;
 
@@ -107,12 +108,11 @@ impl WorldDatabase {
                     "downgrade" | "petstore" | "pearlstore" | "premium" | "timestone" | "swampnpc" |
                     "subjagationmanager" | "subjugationlead" | "bountyboard")
         });
+        // 先确定刷怪和 NPC，筛出仍有来源的任务后再剔除失效任务物品的掉落。
+        let rewards = encounters::install(self);
         let active_npcs: HashSet<_> = self.npc_infos.iter().map(|npc| npc.index).collect();
         self.npc_books.retain(|id, _| active_npcs.contains(id));
         self.filter_quests(&self.item_infos.iter().map(|i| i.index).collect());
-        let items = self.item_infos.iter().map(|i| i.index).collect();
-        for monster in &mut self.monster_infos {
-            filter_drops(&mut monster.drops, &items);
-        }
+        encounters::apply_loot(self, &rewards);
     }
 }

@@ -257,3 +257,55 @@ fn wrong_slot_gender_weight_owner_and_curse_cannot_be_bypassed_by_packets() {
     assert_eq!(bag.slots[20].as_ref().unwrap().unique_id, 220);
     assert!(bag.slots[18].is_none());
 }
+
+#[test]
+fn red_moon_equipment_requires_current_attack_magic_or_spirit_before_wearing() {
+    for (class, id, stat, need, bonus) in [
+        (0, 430, Stat::MaxDC, 40, 7),
+        (1, 431, Stat::MaxMC, 28, 6),
+        (2, 432, Stat::MaxSC, 25, 7),
+    ] {
+        let h = arena();
+        let (mut p, _) = caster(&h, class, &[]);
+        let ring = h.db.get_item_info(id).unwrap();
+        assert_eq!(
+            (ring.required_type, ring.required_amount),
+            (3 + class, need as u8)
+        );
+        let mut w = h.world.lock().unwrap();
+        let (mut bag, mut eq) = w.player_items(1).unwrap();
+        bag.slots[20] = Some(create_fresh_user_item(ring, 8700, 1));
+        eq.slots[0] = Some(create_fresh_user_item(
+            h.db.get_item_info(221).unwrap(),
+            8800,
+            1,
+        ));
+        w.set_player_items(1, bag.clone(), eq.clone());
+        let base = w.player_stat(1, stat).unwrap();
+        drop(w);
+        for current in [need - 1, need] {
+            let mut w = h.world.lock().unwrap();
+            eq.slots[0].as_mut().unwrap().added_stats.entries = vec![(stat as u8, current - base)];
+            w.set_player_items(1, bag.clone(), eq.clone());
+            assert_eq!(w.player_stat(1, stat), Some(current));
+            drop(w);
+            let mut out = Vec::new();
+            p.server.refresh_bag(&mut out);
+            p.receive(out);
+            p.act(Action::Use(20));
+            let w = h.world.lock().unwrap();
+            let (after, actual) = w.player_items(1).unwrap();
+            if current < need {
+                assert_eq!(after.slots[20].as_ref().unwrap().unique_id, 8700);
+                assert!(actual.slots[7].is_none());
+            } else {
+                assert!(after.slots[20].is_none());
+                assert_eq!(actual.slots[7].as_ref().unwrap().unique_id, 8700);
+                assert_eq!(w.player_stat(1, stat), Some(need + bonus));
+            }
+        }
+        p.logout();
+        p.enter();
+        assert_eq!(p.client.play.attributes.total.get(stat), need + bonus);
+    }
+}

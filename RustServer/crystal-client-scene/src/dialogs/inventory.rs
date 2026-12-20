@@ -62,6 +62,50 @@ fn attributes(play: &Play, item: &UserItemData) -> String {
     list.join("  ")
 }
 
+fn show_requirement(ui: &mut Ui, play: &Play, kind: u8, amount: u8) {
+    use crystal_game_model::{inventory::Requirement, stats::Stat::*};
+    let (Some(user), Some(req)) = (&play.user, Requirement::from_id(kind)) else {
+        return;
+    };
+    let label = match req {
+        Requirement::Level if amount == 0 => return,
+        Requirement::Level => "需要等级",
+        Requirement::MaxLevel => "最高等级",
+        Requirement::Attribute(stat) => match stat {
+            MaxAC => "需要防御上限",
+            MaxMAC => "需要魔御上限",
+            MaxDC => "需要攻击上限",
+            MaxMC => "需要魔法上限",
+            MaxSC => "需要道术上限",
+            MinAC => "需要防御下限",
+            MinMAC => "需要魔御下限",
+            MinDC => "需要攻击下限",
+            MinMC => "需要魔法下限",
+            MinSC => "需要道术下限",
+            _ => return,
+        },
+    };
+    let stats = &play.attributes;
+    if matches!(req, Requirement::Attribute(_)) && !stats.loaded() {
+        ui.text(572., 503., 404., 13., MUTED, format!("{label} {amount}"));
+        return;
+    }
+    let current = req.value(user.level, &stats.total);
+    let color = if req.met(amount, user.level, &stats.total) {
+        PAPER
+    } else {
+        RED
+    };
+    ui.text(
+        572.,
+        503.,
+        404.,
+        13.,
+        color,
+        format!("{label} {amount}   当前 {current}"),
+    );
+}
+
 pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
     let bag = &play.bag;
     let title = if let Some((ItemGrid::Inventory, from, _)) =
@@ -129,6 +173,7 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
                 JADE,
                 brief(&attributes(play, item), 32),
             );
+            show_requirement(ui, play, info.required_type, info.required_amount);
         }
         if front.panel == Some(Panel::Merchant) {
             let act = match play.merchant.service {

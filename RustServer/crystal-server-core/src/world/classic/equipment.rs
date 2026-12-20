@@ -4,7 +4,7 @@ use crate::stats::Stat::{self, *};
 use crystal_shared_proto::item_types::ItemInfoData;
 
 pub(super) fn apply(item: &mut ItemInfoData) {
-    if !matches!(item.item_type, 1 | 2) {
+    if !matches!(item.item_type, 1 | 2 | 4..=7) {
         return;
     }
     // Shared.RequiredType 中 0 为等级，3/4/5 为攻击、魔法、道术上限。
@@ -221,6 +221,42 @@ pub(super) fn apply(item: &mut ItemInfoData) {
                     (MaxSC, 5),
                 ],
             ),
+            "GreatHelmet" => (
+                3,
+                40,
+                20,
+                7,
+                &[(MinAC, 4), (MaxAC, 5), (MinMAC, 2), (MaxMAC, 3), (MaxDC, 1)],
+            ),
+            "HeroNecklace" => (3, 40, 2, 7, &[(MinDC, 3), (MaxDC, 6)]),
+            "8TrigramWheel" => (3, 40, 2, 7, &[(MaxAC, 1), (MinDC, 2), (MaxDC, 3)]),
+            "BoundlessRing" => (3, 40, 2, 7, &[(MaxMAC, 1), (MaxDC, 7)]),
+            "WisdomCoronet" => (
+                4,
+                28,
+                2,
+                7,
+                &[(MinAC, 4), (MaxAC, 4), (MinMAC, 1), (MaxMAC, 2), (MaxMC, 1)],
+            ),
+            "AdamantineNecklace" => (4, 28, 1, 7, &[(MinMC, 1), (MaxMC, 8), (Accuracy, 2)]),
+            "HangMaWheel" => (4, 28, 1, 7, &[(MaxAC, 1), (MaxMC, 4)]),
+            "ThunderRing" => (4, 28, 1, 7, &[(MaxMAC, 1), (MinMC, 1), (MaxMC, 6)]),
+            "TaoCoronet" => (
+                5,
+                25,
+                3,
+                7,
+                &[(MinAC, 4), (MaxAC, 4), (MinMAC, 1), (MaxMAC, 2), (MaxSC, 1)],
+            ),
+            "RequiemNecklace" => (5, 25, 1, 7, &[(MinSC, 2), (MaxSC, 7), (Accuracy, 2)]),
+            "BokMaWheel" => (
+                5,
+                25,
+                1,
+                7,
+                &[(MinAC, 1), (MaxAC, 2), (MinSC, 1), (MaxSC, 4)],
+            ),
+            "TaeGukRing" => (5, 25, 1, 7, &[(MaxMAC, 1), (MinSC, 2), (MaxSC, 7)]),
             _ => return,
         };
     item.required_type = requirement;

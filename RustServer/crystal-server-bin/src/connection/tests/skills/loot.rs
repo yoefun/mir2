@@ -411,3 +411,78 @@ fn full_bag_skips_a_partial_stack_without_duplicate_items_and_takes_gold_on_the_
     );
     assert!(!p.client.play.nearby.contains_key(&item_id));
 }
+
+fn challenge(boss: i32, item: i32, harvest: bool) {
+    let h = arena_with(&[(9, 8)], 1, |db| {
+        let map = db
+            .map_infos
+            .iter_mut()
+            .find(|m| m.file_name == "0")
+            .unwrap();
+        map.respawns[0].monster_index = boss;
+        let m = db
+            .monster_infos
+            .iter_mut()
+            .find(|m| m.index == boss)
+            .unwrap();
+        // 固定一件实际配置中的装备必出，保留正式 AI、怪物编号和物品定义。
+        m.drops.retain(|d| d.item_index == Some(item));
+        assert_eq!(m.drops.len(), 1);
+        m.drops[0].chance = 1;
+        m.stats.set(Stat::HP, 1);
+        m.stats.set(Stat::Agility, 0);
+        m.view_range = 0;
+        m.move_speed = 60000;
+        m.attack_speed = 60000;
+    });
+    let (mut p, _) = caster(&h, 0, &[]);
+    arm(&h);
+    p.send(swing(0));
+    let ids = p.tick(650);
+    assert_eq!(health(&h, &p, 9, 8), 0);
+    assert_eq!(ids.contains(&Id::ObjectItem), !harvest, "{ids:?}");
+    if harvest {
+        for _ in 0..2 {
+            assert!(!p.act(Action::Harvest(2)).contains(&Id::GainedItem));
+            p.tick(350);
+        }
+        let ids = p.act(Action::Harvest(2));
+        assert!(
+            ids.contains(&Id::GainedItem) && ids.contains(&Id::ObjectHarvested),
+            "{ids:?}"
+        );
+        p.tick(350);
+        assert!(!p.act(Action::Harvest(2)).contains(&Id::GainedItem));
+    } else {
+        let (_, pos) = ground(&p, false);
+        goto(&h, &mut p, pos);
+        assert!(p.act(Action::PickUp).contains(&Id::GainedItem));
+    }
+    let owned = |p: &Pair| {
+        p.client
+            .play
+            .bag
+            .inventory
+            .iter()
+            .flatten()
+            .filter(|i| i.item_index == item)
+            .map(|i| i.unique_id)
+            .collect::<Vec<_>>()
+    };
+    let ids = owned(&p);
+    assert_eq!(ids.len(), 1);
+    p.logout();
+    p.enter();
+    assert_eq!(owned(&p), ids);
+}
+
+#[test]
+fn ape_yields_wizard_ring_only_by_harvesting_and_never_twice() {
+    challenge(321, 431, true);
+}
+
+#[test]
+fn blood_demon_and_red_moon_drop_warrior_and_taoist_rings_on_ground() {
+    challenge(322, 430, false);
+    challenge(324, 432, false);
+}

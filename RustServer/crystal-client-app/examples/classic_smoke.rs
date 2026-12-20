@@ -221,9 +221,9 @@ fn drive(
             capture("game");
         }
         18 if !wait("game") => enter(KeyCode::KeyB),
-        19 if state.age >= 24 && has("背包   ") => capture("bag"),
-        20 if !wait("bag") && has("背包   4 / 46") => click(895., 152.),
-        21 if has("穿戴") && has("木剑") => click(620., 540.),
+        19 if state.age >= 24 && has("背包   4 / 46") => click(895., 152.),
+        20 if has("穿戴") && has("木剑") && has("需要等级 1   当前 1") => capture("bag"),
+        21 if !wait("bag") && has("穿戴") && has("木剑") => click(620., 540.),
         22 if has("背包   3 / 46") => click(950., 152.),
         23 if has("穿戴") && has("布衣") => click(620., 540.),
         24 if has("背包   2 / 46") => enter(KeyCode::Escape),

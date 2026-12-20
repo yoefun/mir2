@@ -4,10 +4,9 @@ use crystal_game_model::classic;
 use crystal_server_core::world::{map, WorldDatabase, WorldProvider};
 use std::collections::HashSet;
 
-#[test]
-fn jev_classic_catalog_has_starter_gear_skills_and_connected_destinations() {
+fn jev() -> WorldDatabase {
     let path = support::jev_root().join("Server.MirDB");
-    let mut db = WorldDatabase {
+    WorldDatabase {
         item_infos: map::load_item_infos_from_mirdb(&path).unwrap(),
         map_infos: map::load_map_infos_from_mirdb(&path).unwrap(),
         npc_infos: map::load_npc_infos_from_mirdb(&path).unwrap(),
@@ -15,7 +14,12 @@ fn jev_classic_catalog_has_starter_gear_skills_and_connected_destinations() {
         quest_infos: map::load_quest_infos_from_mirdb(&path).unwrap(),
         monster_infos: map::load_monster_infos_from_mirdb(&path).unwrap(),
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn jev_classic_catalog_has_starter_gear_skills_and_connected_destinations() {
+    let mut db = jev();
     let item_count = db.item_infos.len();
     db.apply_classic_rules();
     println!(
@@ -108,4 +112,119 @@ fn jev_classic_catalog_has_starter_gear_skills_and_connected_destinations() {
             );
         }
     }
+}
+
+#[test]
+fn red_moon_bosses_replace_quest_packs_and_have_one_origin_per_jewel() {
+    use crystal_server_core::stats::Stat;
+    let mut db = jev();
+    db.apply_classic_rules();
+    db.apply_classic_rules();
+    assert!(db.get_npc_info(112).is_none());
+    for (id, file, ai, gear) in [
+        (321, "D10061", 9, [431, 503, 563, 605]),
+        (322, "D10061", 0, [430, 502, 562, 604]),
+        (324, "D10062", 13, [432, 504, 564, 606]),
+    ] {
+        let room = db.get_map_info_by_file_name(file).unwrap();
+        let places: Vec<_> = db
+            .map_infos
+            .iter()
+            .flat_map(|m| {
+                m.respawns
+                    .iter()
+                    .filter(|s| s.monster_index == id)
+                    .map(move |s| (m.index, s.count))
+            })
+            .collect();
+        assert_eq!(places, [(room.index, 1)]);
+        assert_eq!(
+            room.respawns
+                .iter()
+                .map(|s| s.respawn_index)
+                .collect::<HashSet<_>>()
+                .len(),
+            room.respawns.len()
+        );
+        let boss = db.get_monster_info(id).unwrap();
+        assert_eq!(boss.ai, ai);
+        assert_eq!(boss.stats.get(Stat::HP), 5000);
+        if file == "D10061" {
+            assert_eq!(
+                room.respawns
+                    .iter()
+                    .find(|s| s.monster_index == id)
+                    .unwrap()
+                    .delay,
+                360
+            );
+            assert_eq!(
+                boss.stats.get(Stat::MaxMAC) > boss.stats.get(Stat::MaxAC),
+                id == 321
+            );
+            assert!(!boss.can_tame && !boss.can_push);
+        }
+        for item in gear {
+            let sources: Vec<_> = db
+                .monster_infos
+                .iter()
+                .flat_map(|m| {
+                    m.drops
+                        .iter()
+                        .filter(|d| d.item_index == Some(item) && d.chance > 0 && !d.quest_required)
+                        .map(move |_| m.index)
+                })
+                .collect();
+            assert_eq!(sources, [id], "物品 {item}");
+        }
+    }
+}
+
+#[test]
+fn exclusive_loot_uses_content_keys_and_preserves_other_group_entries() {
+    use crystal_server_core::world::drop::{DropInfo, GroupDropInfo};
+    let mut db = jev();
+    let item = |id| DropInfo {
+        chance: 7,
+        item_index: Some(id),
+        gold: 0,
+        grouped_drop: None,
+        drop_type: 0,
+        quest_required: false,
+    };
+    db.item_infos
+        .iter_mut()
+        .find(|i| i.index == 431)
+        .unwrap()
+        .index = 50001;
+    let other = db
+        .monster_infos
+        .iter_mut()
+        .find(|m| m.index == 353)
+        .unwrap();
+    other.drops.push(DropInfo {
+        item_index: None,
+        grouped_drop: Some(GroupDropInfo {
+            random: true,
+            first: false,
+            drops: vec![item(50001), item(221), item(899)],
+        }),
+        ..item(0)
+    });
+    let mut missing = db.clone();
+    missing.map_infos.retain(|m| m.file_name != "D10061");
+    missing.apply_classic_rules();
+    assert_eq!(
+        missing.obtainable_items(&HashSet::from([353])),
+        HashSet::from([221, 50001])
+    );
+    db.apply_classic_rules();
+    assert!(db.obtainable_items(&HashSet::from([321])).contains(&50001));
+    let d = &db.get_monster_info(353).unwrap().drops[0];
+    assert_eq!(d.chance, 7);
+    let g = d.grouped_drop.as_ref().unwrap();
+    assert!(g.random && !g.first);
+    assert_eq!(g.drops.len(), 1);
+    assert_eq!(g.drops[0].item_index, Some(221));
+    assert_eq!(g.drops[0].chance, 7);
 }

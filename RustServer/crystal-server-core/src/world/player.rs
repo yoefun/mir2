@@ -1,4 +1,5 @@
 use crate::item::{Equipment, Inventory};
+use crystal_game_model::inventory::Requirement;
 use crystal_shared_proto::item_types::{ItemInfoData, UserItemData};
 use crate::stats::Stat;
 use crate::world::magic::UserMagic;
@@ -1849,69 +1850,10 @@ impl<P: WorldProvider> World<P> {
             return false;
         }
 
-        let req_amt = info.required_amount as i32;
-        match info.required_type {
-            0 => {
-                if (player.level as i32) < req_amt {
-                    return false;
-                }
-            }
-            1 => {
-                if player.stats.total.get(Stat::MaxAC) < req_amt {
-                    return false;
-                }
-            }
-            2 => {
-                if player.stats.total.get(Stat::MaxMAC) < req_amt {
-                    return false;
-                }
-            }
-            3 => {
-                if player.stats.total.get(Stat::MaxDC) < req_amt {
-                    return false;
-                }
-            }
-            4 => {
-                if player.stats.total.get(Stat::MaxMC) < req_amt {
-                    return false;
-                }
-            }
-            5 => {
-                if player.stats.total.get(Stat::MaxSC) < req_amt {
-                    return false;
-                }
-            }
-            6 => {
-                if (player.level as i32) > req_amt {
-                    return false;
-                }
-            }
-            7 => {
-                if player.stats.total.get(Stat::MinAC) < req_amt {
-                    return false;
-                }
-            }
-            8 => {
-                if player.stats.total.get(Stat::MinMAC) < req_amt {
-                    return false;
-                }
-            }
-            9 => {
-                if player.stats.total.get(Stat::MinDC) < req_amt {
-                    return false;
-                }
-            }
-            10 => {
-                if player.stats.total.get(Stat::MinMC) < req_amt {
-                    return false;
-                }
-            }
-            11 => {
-                if player.stats.total.get(Stat::MinSC) < req_amt {
-                    return false;
-                }
-            }
-            _ => {}
+        if Requirement::from_id(info.required_type)
+            .is_some_and(|kind| !kind.met(info.required_amount, player.level, &player.stats.total))
+        {
+            return false;
         }
 
         if let Some(map_info) = self.provider.get_map_info(player.map_index) {
@@ -1992,69 +1934,10 @@ impl<P: WorldProvider> World<P> {
             return false;
         }
 
-        let req_amt = info.required_amount as i32;
-        match info.required_type {
-            0 => {
-                if (player.level as i32) < req_amt {
-                    return false;
-                }
-            }
-            1 => {
-                if player.stats.total.get(Stat::MaxAC) < req_amt {
-                    return false;
-                }
-            }
-            2 => {
-                if player.stats.total.get(Stat::MaxMAC) < req_amt {
-                    return false;
-                }
-            }
-            3 => {
-                if player.stats.total.get(Stat::MaxDC) < req_amt {
-                    return false;
-                }
-            }
-            4 => {
-                if player.stats.total.get(Stat::MaxMC) < req_amt {
-                    return false;
-                }
-            }
-            5 => {
-                if player.stats.total.get(Stat::MaxSC) < req_amt {
-                    return false;
-                }
-            }
-            6 => {
-                if (player.level as i32) > req_amt {
-                    return false;
-                }
-            }
-            7 => {
-                if player.stats.total.get(Stat::MinAC) < req_amt {
-                    return false;
-                }
-            }
-            8 => {
-                if player.stats.total.get(Stat::MinMAC) < req_amt {
-                    return false;
-                }
-            }
-            9 => {
-                if player.stats.total.get(Stat::MinDC) < req_amt {
-                    return false;
-                }
-            }
-            10 => {
-                if player.stats.total.get(Stat::MinMC) < req_amt {
-                    return false;
-                }
-            }
-            11 => {
-                if player.stats.total.get(Stat::MinSC) < req_amt {
-                    return false;
-                }
-            }
-            _ => {}
+        if Requirement::from_id(info.required_type)
+            .is_some_and(|kind| !kind.met(info.required_amount, player.level, &player.stats.total))
+        {
+            return false;
         }
 
         use crystal_game_model::inventory::item_weight;
