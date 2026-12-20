@@ -8,6 +8,12 @@ use bevy::prelude::*;
 pub struct ScenePlugin;
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.add_systems(
+                bevy::render::ExtractSchedule,
+                game::outline::extract.after(bevy::text::extract_text2d_sprite),
+            );
+        }
         app.init_resource::<ClientOptions>()
             .init_resource::<link::Link>()
             .init_resource::<front::Front>()

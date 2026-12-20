@@ -1,0 +1,129 @@
+//! 仅用于实窗验收。采样 Time<Real> 的相邻更新间隔，不把硬件帧率作为通过条件。
+use super::Scenario;
+use bevy::prelude::*;
+use crystal_client_asset::classic::PictureCache;
+use crystal_client_scene::SceneState;
+use std::collections::HashSet;
+use std::fmt::Write;
+
+pub const WARMUP: usize = 240;
+pub const SAMPLES: usize = 120;
+
+#[derive(Resource, Default)]
+pub struct Probe {
+    samples: Vec<Sample>,
+    visits: u32,
+    in_game: bool,
+    scene_start: usize,
+    stationary_frames: usize,
+    out_of_cache: usize,
+    tiles: Vec<usize>,
+}
+struct Sample {
+    step: u8,
+    visit: u32,
+    real_us: u64,
+    dt_us: u64,
+    pending: usize,
+    uploaded: usize,
+    missed: usize,
+    tiles: usize,
+}
+
+impl Probe {
+    pub fn ready(&self) -> bool {
+        self.stationary_frames >= WARMUP + SAMPLES
+    }
+
+    pub fn finish(&self, state: &Scenario) {
+        assert!(self.ready() && self.tiles.len() >= 3, "地图采样不完整");
+        let mut data =
+            "step\tvisit\treal_us\tdt_us\tpending\tuploaded\tmissed\ttile_uploads\n".to_owned();
+        for f in &self.samples {
+            writeln!(
+                data,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                f.step, f.visit, f.real_us, f.dt_us, f.pending, f.uploaded, f.missed, f.tiles
+            )
+            .unwrap();
+        }
+        std::fs::write(state.out.join("frames.tsv"), data).unwrap();
+        let mut times: Vec<_> = self
+            .samples
+            .iter()
+            .filter(|s| s.visit == 1 && s.step == 17)
+            .skip(WARMUP)
+            .take(SAMPLES)
+            .map(|s| s.dt_us)
+            .collect();
+        assert_eq!(times.len(), SAMPLES);
+        times.sort_unstable();
+        let percentile = |q: usize| times[(q * times.len()).div_ceil(100) - 1] as f64 / 1000.;
+        let peak = self.samples.iter().map(|s| s.pending).max().unwrap();
+        let last = self.samples.last().unwrap();
+        let report = format!(
+            "比奇静止 {} 帧，帧间隔 P50 {:.2} ms，P95 {:.2} ms，P99 {:.2} ms\n\
+             三次进图地形上传帧数 {:?}，静止后缓存外贴图 {} 张\n\
+             累计上传 {} 帧，未能解码 {} 帧，异步队列峰值 {}\n",
+            times.len(),
+            percentile(50),
+            percentile(95),
+            percentile(99),
+            self.tiles,
+            self.out_of_cache,
+            last.uploaded,
+            last.missed,
+            peak,
+        );
+        std::fs::write(state.out.join("render.txt"), &report).unwrap();
+        println!("{report}");
+        assert!(peak <= 96);
+        assert!(self.tiles[0] > 0, "首次进入场景没有地形上传记录");
+        assert_eq!(self.out_of_cache, 0, "静态精灵正在显示的图像被提前淘汰");
+    }
+}
+
+pub fn record(
+    time: Res<Time<Real>>,
+    scenario: Res<Scenario>,
+    scene: Res<State<SceneState>>,
+    cache: Res<PictureCache>,
+    mut probe: ResMut<Probe>,
+    sprites: Query<&Handle<Image>, With<Sprite>>,
+) {
+    let in_game = *scene.get() == SceneState::Game;
+    if in_game && !probe.in_game {
+        probe.visits += 1;
+        probe.scene_start = cache.tile_uploads;
+    } else if !in_game && probe.in_game {
+        let uploads = cache.tile_uploads - probe.scene_start;
+        probe.tiles.push(uploads);
+    }
+    probe.in_game = in_game;
+    if !in_game {
+        return;
+    }
+    let visit = probe.visits;
+    probe.samples.push(Sample {
+        step: scenario.step,
+        visit,
+        real_us: time.elapsed().as_micros() as u64,
+        dt_us: time.delta().as_micros() as u64,
+        pending: cache.pending(),
+        uploaded: cache.uploaded,
+        missed: cache.missed,
+        tiles: cache.tile_uploads,
+    });
+    if visit == 1 && scenario.step == 17 {
+        probe.stationary_frames += 1;
+        if probe.stationary_frames == WARMUP + SAMPLES {
+            let resident: HashSet<_> = cache.resident_images().collect();
+            probe.out_of_cache = sprites
+                .iter()
+                .filter(|h| h.is_strong() && !resident.contains(&h.id()))
+                .map(|h| h.id())
+                .collect::<HashSet<_>>()
+                .len();
+        }
+    }
+}

@@ -1612,6 +1612,7 @@ name = "crystal-client-app"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "crystal-client-asset",
  "crystal-client-config",
  "crystal-client-net",
  "crystal-client-scene",

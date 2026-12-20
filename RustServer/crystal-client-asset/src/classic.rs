@@ -288,6 +288,7 @@ pub struct PictureCache {
     pending: HashMap<Picture, Task<Option<Prepared>>>,
     tick: u64,
     pub uploaded: usize,
+    pub tile_uploads: usize,
     pub missed: usize,
     pub revision: u64,
 }
@@ -301,6 +302,7 @@ impl PictureCache {
             pending: HashMap::new(),
             tick: 0,
             uploaded: 0,
+            tile_uploads: 0,
             missed: 0,
             revision: 0,
         }
@@ -339,6 +341,13 @@ impl PictureCache {
         None
     }
 
+    /// 验收时只读比对场景正在持有的 Bevy 图像，避免为了统计延长句柄寿命。
+    pub fn resident_images(&self) -> impl Iterator<Item = AssetId<Image>> + '_ {
+        self.cache
+            .values()
+            .filter_map(|entry| entry.image.as_ref().map(|i| i.texture.id()))
+    }
+
     pub fn pending(&self) -> usize {
         self.pending.len()
     }
@@ -346,7 +355,7 @@ impl PictureCache {
         self.cache.contains_key(&key)
     }
 
-    /// 帧预算限制上传峰值。超过预算时保留视口内以及两秒内刚使用的帧。
+    /// 限制单次更新的上传量，定期清理无人持有且超过 180 帧未访问的图像。
     pub fn collect(&mut self, images: &mut Assets<Image>) {
         self.tick += 1;
         if !self.pending.is_empty() {
@@ -370,6 +379,9 @@ impl PictureCache {
                      }| {
                         bytes += pixels.len();
                         self.uploaded += 1;
+                        if matches!(k.0.source(), Library::Tile(_)) {
+                            self.tile_uploads += 1;
+                        }
                         let texture = images.add(image(size.x as u32, size.y as u32, pixels));
                         SpriteImage {
                             texture,
@@ -395,8 +407,20 @@ impl PictureCache {
             }
         }
         if self.tick % 120 == 0 {
-            self.cache
-                .retain(|_, v| self.tick.saturating_sub(v.used) < 180);
+            self.cache.retain(|_, entry| {
+                // 静态地砖在首次上传后移除 Painting，不再每帧 request。
+                // 强句柄仍由精灵或界面持有时延长复用期，不另存一份同图纹理。
+                if let Some(SpriteImage {
+                    texture: Handle::Strong(handle),
+                    ..
+                }) = &entry.image
+                {
+                    if Arc::strong_count(handle) > 1 {
+                        entry.used = self.tick;
+                    }
+                }
+                self.tick.saturating_sub(entry.used) < 180
+            });
         }
     }
 }
@@ -404,6 +428,50 @@ impl PictureCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn static_tiles_are_reused_while_drawn_and_release_after_the_last_sprite() {
+        let mut images = Assets::<Image>::default();
+        let mut cache = PictureCache::new(PathBuf::new());
+        let key = Picture(Library::Tile(0), 112);
+        let missing = Picture(Library::Tile(0), 9999);
+        let sprite = images.add(image(1, 1, vec![255; 4]));
+        let id = sprite.id();
+        cache.cache.insert(
+            key,
+            Cached {
+                image: Some(SpriteImage {
+                    texture: sprite.clone(),
+                    offset: Vec2::ZERO,
+                    size: Vec2::ONE,
+                }),
+                used: 0,
+            },
+        );
+        cache.cache.insert(
+            missing,
+            Cached {
+                image: None,
+                used: 0,
+            },
+        );
+        for _ in 0..480 {
+            cache.collect(&mut images)
+        }
+        assert!(cache.ready(key));
+        assert!(!cache.ready(missing));
+        assert_eq!(cache.request(key).unwrap().texture.id(), id);
+        assert_eq!(cache.pending(), 0);
+        drop(sprite);
+        for _ in 0..120 {
+            cache.collect(&mut images)
+        }
+        assert!(cache.ready(key));
+        for _ in 0..120 {
+            cache.collect(&mut images)
+        }
+        assert!(!cache.ready(key));
+    }
+
     #[test]
     fn effect_frames_remove_black_without_erasing_coloured_light() {
         let mut pixels = [0, 0, 0, 255, 255, 160, 70, 255, 128, 64, 0, 255];

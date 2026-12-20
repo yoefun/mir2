@@ -1,5 +1,6 @@
 pub(crate) mod actors;
 pub(crate) mod hud;
+pub(crate) mod outline;
 pub(crate) mod spells;
 pub(crate) mod terrain;
 

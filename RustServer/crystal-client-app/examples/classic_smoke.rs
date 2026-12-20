@@ -1,4 +1,7 @@
 //! 与 Test-Classic176.ps1 配套。使用实际图形后端和临时本地服务端，驱动正式交互系统。
+#[path = "classic_smoke/profile.rs"]
+mod profile;
+
 use bevy::{
     app::AppExit,
     audio::GlobalVolume,
@@ -56,6 +59,8 @@ fn main() {
             started: Instant::now(),
             out,
         })
+        .init_resource::<profile::Probe>()
+        .add_systems(Last, profile::record)
         .add_systems(PreUpdate, drive.after(UiSystem::Focus).after(InputSystem));
     let exit = app.run();
     assert_eq!(exit, AppExit::Success);
@@ -63,6 +68,7 @@ fn main() {
 
 fn drive(
     mut state: ResMut<Scenario>,
+    probe: Res<profile::Probe>,
     scene: Res<State<SceneState>>,
     windows: Query<Entity, With<PrimaryWindow>>,
     labels: Query<&Text>,
@@ -215,7 +221,7 @@ fn drive(
         14 if !wait("create") => click(712., 532.),
         15 if has("角色创建成功") && state.age >= 25 => capture("select"),
         16 if !wait("select") => click(695., 622.),
-        17 if *scene.get() == SceneState::Game && has("玛法旅人") && state.age >= 150 => {
+        17 if *scene.get() == SceneState::Game && has("玛法旅人") && probe.ready() => {
             assert!(!has("地图读取失败"));
             assert!(has("法师"));
             capture("game");
@@ -276,6 +282,7 @@ fn drive(
             if let Ok(reason) = std::fs::read_to_string(state.out.join("failure.txt")) {
                 panic!("{reason}");
             }
+            probe.finish(&state);
             std::fs::write(
                 state.out.join("passed.txt"),
                 "登录、注册、建角、地图、背包、穿戴、人物属性、聊天、接取任务、重登交付与后续任务均通过",

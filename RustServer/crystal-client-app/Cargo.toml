@@ -11,3 +11,6 @@ crystal-client-ui = { path = "../crystal-client-ui" }
 crystal-client-scene = { path = "../crystal-client-scene" }
 crystal-lib = { path = "../crystal-lib" }
 
+[dev-dependencies]
+crystal-client-asset = { path = "../crystal-client-asset" }
+

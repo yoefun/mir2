@@ -172,7 +172,7 @@ pub(crate) fn sync(
                                 name,
                                 TextStyle {
                                     font: fonts.body.clone(),
-                                    font_size: 15.,
+                                    font_size: 17.,
                                     color,
                                 },
                             ),

@@ -109,6 +109,10 @@ log_filter = "info"
         foreach ($name in 'login','create','select','game','bag','equipment','quests') {
             if ((Get-Item -LiteralPath (Join-Path $tmp "$name.png")).Length -eq 0) { throw "未生成 $name 截图" }
         }
+        foreach ($name in 'frames.tsv','render.txt') {
+            if ((Get-Item -LiteralPath (Join-Path $tmp $name)).Length -eq 0) { throw "缺少渲染采样 $name" }
+        }
+        Get-Content -LiteralPath (Join-Path $tmp 'render.txt') | Write-Host
         Get-Content -LiteralPath $result | Write-Host
     } catch {
         foreach ($name in 'server.log','server.err','client.log','client.err') {
