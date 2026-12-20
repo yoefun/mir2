@@ -32,7 +32,11 @@ pub fn build_app() -> App {
 
 pub fn build_classic_app(options: ClientOptions) -> App {
     let mut app = base();
-    app.insert_resource(options).add_plugins(ScenePlugin);
+    // 经典场景按整数像素对齐，透明投影已经在纹理中。单采样可省去整屏
+    // MSAA 目标和 resolve，也避免 DX12 首帧读取未初始化的中间纹理。
+    app.insert_resource(Msaa::Off)
+        .insert_resource(options)
+        .add_plugins(ScenePlugin);
     app
 }
 

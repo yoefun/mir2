@@ -1,4 +1,5 @@
 //! Bevy 资产桥。保留正在显示的强句柄，异步读取图块，不在渲染循环等待解压。
+mod shadow;
 use bevy::{
     prelude::*,
     render::{
@@ -260,14 +261,34 @@ fn glow_alpha(bytes: &mut [u8]) {
     }
 }
 
+/// 客户端异步任务和图库验收共用的像素转换，保留库内尺寸、偏移和原始文件。
+pub fn sprite_rgba(key: Picture, img: LibImage) -> Vec<u8> {
+    let width = usize::from(img.width);
+    let solid_robe = key == Picture(Library::Armour(4), 918)
+        && (img.width, img.height, img.x, img.y) == (60, 76, 3, -48);
+    let mut pixels = img.into_rgba();
+    if key.0 != key.0.source() {
+        glow_alpha(&mut pixels);
+    } else if matches!(
+        key.0,
+        Library::Armour(_)
+            | Library::Npc(_)
+            | Library::Monster(_)
+            | Library::Tile(2..=28 | 90 | 120..=150)
+    ) {
+        // 摄像机跟随人物时，建筑、怪物和 NPC 的投影同样会在屏幕上移动。
+        if !solid_robe || !shadow::restore_robe(&mut pixels) {
+            shadow::resolve(&mut pixels, width);
+        }
+    }
+    pixels
+}
+
 impl Prepared {
-    fn from_image(img: LibImage, glow: bool) -> Self {
+    fn from_image(key: Picture, img: LibImage) -> Self {
         let size = Vec2::new(img.width as f32, img.height as f32);
         let offset = Vec2::new(img.x as f32, img.y as f32);
-        let mut pixels = img.into_rgba();
-        if glow {
-            glow_alpha(&mut pixels);
-        }
+        let pixels = sprite_rgba(key, img);
         Self {
             size,
             offset,
@@ -335,7 +356,7 @@ impl PictureCache {
             } else {
                 archive.get_image(key.1).ok()?
             };
-            Some(Prepared::from_image(img, key.0 != key.0.source()))
+            Some(Prepared::from_image(key, img))
         });
         self.pending.insert(key, task);
         None

@@ -229,3 +229,6 @@ Bevy	主体就绪后显示全身图层与名称并在死亡、复活时切换名
 装备	男女布衣修正保留自定义区间及物品附加值	classic_starter_dresses_keep_custom_ranges_and_instance_bonuses
 怪物	三职业男女初始布衣实战验证稻草人伤害、闪避、未破防及重登	connection::tests::skills::attacks::starting_clothes_allow_real_scarecrow_hits_for_all_jobs_and_both_genders
 渲染	区分闪避、未破防、自己受伤及其他对象伤害	game::actors::tests::damage_text_distinguishes_dodge_absorption_and_player_hp_loss
+渲染	投影两种交错相位、裁剪边缘与半透明覆盖一致	classic::shadow::tests::both_shadow_phases_converge_at_cropped_edges_and_keep_half_coverage
+图库	场景投影与界面分离并核对女法袍实色帧特征	classic::shadow::tests::scene_images_only_and_solid_robe_require_the_original_shape_and_palette
+渲染	保留衣服暗部、单像素折线和已有半透明度	classic::shadow::tests::shadows_leave_costumes_fine_lines_and_translucent_pixels_intact

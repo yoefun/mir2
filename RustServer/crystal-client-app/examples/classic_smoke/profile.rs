@@ -193,6 +193,7 @@ pub struct Walk {
     direction: usize,
     attempt: Option<(KeyCode, Vec2, u64)>,
     destination: Option<Vec2>,
+    shadows: usize,
 }
 
 impl Walk {
@@ -201,6 +202,7 @@ impl Walk {
         if let Some((key, to, start)) = self.attempt {
             keys.release(key);
             if camera == to {
+                assert_eq!(self.shadows, 2, "未采到两张行走中的投影");
                 self.destination = Some(to);
                 return true;
             }
@@ -224,7 +226,45 @@ impl Walk {
         false
     }
 
+    pub fn capture_at(&mut self, camera: Vec2) -> Option<&'static str> {
+        let (_, to, _) = self.attempt?;
+        let from = self.origin?;
+        let distance = camera.distance(from) / from.distance(to);
+        let frame = match self.shadows {
+            0 if distance >= 0.2 => "walk-early",
+            1 if distance >= 0.65 => "walk-late",
+            _ => return None,
+        };
+        self.shadows += 1;
+        Some(frame)
+    }
+
     pub fn verify(&self, camera: Vec2) {
         assert_eq!(self.destination, Some(camera), "单步移动后坐标在重登时改变");
     }
+}
+
+/// 主角显示在 (512,318)。比奇地砖上相邻两行明暗反相的 2×2 方块，旧图约有五百个。
+pub fn shadow_dots(pixel: impl Fn(u32, u32) -> [u8; 3]) -> usize {
+    let level = |x, y| {
+        let rgb = pixel(x, y);
+        if rgb.iter().all(|&c| c <= 35) {
+            1
+        } else if rgb[0] >= 80 {
+            2
+        } else {
+            0
+        }
+    };
+    let mut count = 0;
+    for y in 288..335 {
+        for x in 505..565 {
+            let a = level(x, y);
+            let b = level(x + 1, y);
+            if a != 0 && b != 0 && a != b && a == level(x + 1, y + 1) && b == level(x, y + 1) {
+                count += 1;
+            }
+        }
+    }
+    count
 }

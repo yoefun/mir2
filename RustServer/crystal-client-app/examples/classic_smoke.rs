@@ -47,6 +47,7 @@ fn main() {
     }
     let mut app = build_classic_app(options);
     let world = app.world_mut();
+    assert_eq!(*world.resource::<Msaa>(), Msaa::Off, "经典版应使用单采样");
     let mut window = world
         .query_filtered::<&mut Window, With<PrimaryWindow>>()
         .single_mut(world);
@@ -133,13 +134,21 @@ fn drive(
         }
         assert_eq!(count, 1, "步骤 {step} 未命中唯一的按钮 ({x}, {y})");
     };
-    if step == 18
-        && state.out.join("game.png").is_file()
-        && !state
-            .walk
-            .advance(&mut keys, cameras.single().translation.truncate(), now)
-    {
-        return;
+    let mut walk_frame = None;
+    if step == 18 && state.out.join("game.png").is_file() {
+        let camera = cameras.single().translation.truncate();
+        if state.walk.advance(&mut keys, camera, now) {
+            if !state.out.join("walk-early.png").is_file()
+                || !state.out.join("walk-late.png").is_file()
+            {
+                return;
+            }
+        } else {
+            walk_frame = state.walk.capture_at(camera);
+            if walk_frame.is_none() {
+                return;
+            }
+        }
     }
     let mut enter = |code: KeyCode| {
         keys.press(code);
@@ -182,6 +191,14 @@ fn drive(
                         .count();
                     if border < 130 || body < 80 {
                         error = Some("建筑遮挡下主角身体或头发不可见");
+                    }
+                }
+                if matches!(name, "game" | "walk-early" | "walk-late") {
+                    // 用实际屏幕亮暗对比检查脚下投影，独立于图库的颜色和透明度判断。
+                    let points = profile::shadow_dots(|x, y| rgb.get_pixel(x, y).0);
+                    println!("{name} 脚下高对比网点 {points}");
+                    if points > 40 {
+                        error = Some("主角脚下仍有成片高对比网点");
                     }
                 }
                 if name == "game" {
@@ -237,6 +254,10 @@ fn drive(
             })
             .unwrap();
     };
+    if let Some(name) = walk_frame {
+        capture(name);
+        return;
+    }
     let wait = |name: &str| !state.out.join(format!("{name}.png")).is_file();
     // 首次进图的预热期，在地形与主角补绘层之间放入黑色遮挡物。仅在联调程序创建。
     if step == 17 && probe.first_body_visible() {
@@ -383,7 +404,7 @@ fn drive(
             probe.finish(&state);
             std::fs::write(
                 state.out.join("passed.txt"),
-                "登录、注册、建角、遮挡、静止采样、单步行走、坐标恢复、背包、穿戴、人物属性、聊天、接取任务、重登交付、后续任务、两端互邀组队、移出和离队均通过",
+                "登录、注册、建角、遮挡、静止采样、单步行走、移动投影、坐标恢复、背包、穿戴、人物属性、聊天、接取任务、重登交付、后续任务、两端互邀组队、移出和离队均通过",
             )
             .unwrap();
             exit.send(AppExit::Success);

@@ -106,7 +106,9 @@ log_filter = "info"
         if ($client.ExitCode -ne 0 -or $server.HasExited -or -not (Test-Path -LiteralPath $result)) {
             throw "联调失败，客户端退出码 $($client.ExitCode)"
         }
-        foreach ($name in 'login','create','select','cover','game','bag','equipment','quests','party') {
+        $gpuError = Select-String -LiteralPath (Join-Path $tmp 'client.err') -Pattern '\bERROR\b.*\b(wgpu\w*|bevy_render)\b' | Select-Object -First 1
+        if ($gpuError) { throw "图形后端报告错误 $($gpuError.Line)" }
+        foreach ($name in 'login','create','select','cover','game','walk-early','walk-late','bag','equipment','quests','party') {
             if ((Get-Item -LiteralPath (Join-Path $tmp "$name.png")).Length -eq 0) { throw "未生成 $name 截图" }
         }
         foreach ($name in 'frames.tsv','render.txt') {

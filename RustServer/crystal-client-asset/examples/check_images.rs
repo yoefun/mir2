@@ -1,4 +1,6 @@
 //! 读取服务端导出的有效内容，按客户端实际库名与图号验证资源。只读取源库。
+#[path = "check_images/shadows.rs"]
+mod shadows;
 use crystal_client_asset::{
     classic::Library,
     effects::{plan, plan_monster},
@@ -34,6 +36,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1).map(PathBuf::from);
     let root = args.next().ok_or("缺少客户端 Data 路径")?;
     let report = args.next().ok_or("缺少内容清单路径")?;
+    let mut bodies = BTreeMap::new();
+    let bare = Library::Armour(0);
+    bodies.insert(bare.filename().unwrap(), bare);
     let mut files: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut add = |lib: Library, id: usize| {
         files.entry(lib.filename().unwrap()).or_default().insert(id);
@@ -53,7 +58,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for gender in 0..2 {
                     match c[5] {
                         "1" => add(Library::Weapon(c[8].parse()?), gender * 416),
-                        "2" => add(Library::Armour(c[8].parse()?), gender * 808),
+                        "2" => {
+                            let body = Library::Armour(c[8].parse()?);
+                            bodies.insert(body.filename().unwrap(), body);
+                            add(body, gender * 808);
+                        }
                         _ => {}
                     }
                 }
@@ -159,7 +168,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for gender in 0..2 {
-        add(Library::Armour(0), gender * 808);
+        add(bare, gender * 808);
+        for &body in bodies.values() {
+            // 与 actors::fallback 一致。走路 32、跑步 80，每种动作八个方向各六帧。
+            for frame in 32..128 {
+                add(body, gender * 808 + frame);
+            }
+        }
         for step in 344..360 {
             add(Library::Weapon(1), gender * 416 + step);
             add(Library::Armour(0), gender * 808 + step);
@@ -189,6 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for i in 304..312 {
         add(Library::Monster(69), i);
     }
+    let mut audit = shadows::Audit::default();
     let mut problems = Vec::new();
     let mut ok = 0;
     let items = LibFile::load(root.join(Library::Item.filename().unwrap()))?;
@@ -215,12 +231,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 lib.get_image(index)
             };
             match decoded {
-                Ok(image) if image.pixels_bgra.chunks_exact(4).any(|p| p[3] != 0) => ok += 1,
+                Ok(image) if image.pixels_bgra.chunks_exact(4).any(|p| p[3] != 0) => {
+                    ok += 1;
+                    if let Some(&body) = bodies.get(file) {
+                        if (32..128).contains(&(index % 808))
+                            && !audit.check(file, body, index, image)
+                        {
+                            problems.push(format!("{file}\t{index}\t移动投影不连续或覆盖面积异常"));
+                        }
+                    }
+                }
                 Ok(_) => problems.push(format!("{file}\t{index}\t透明帧")),
                 Err(e) => problems.push(format!("{file}\t{index}\t{e}")),
             }
         }
     }
+    fs::write(
+        report.join("shadows.tsv"),
+        format!("file\tframe\tbefore\tafter\talpha128\n{}", audit.rows),
+    )?;
+    println!(
+        "行走及跑动投影 {} 帧，高对比交替点 {} → {}",
+        audit.checked, audit.before, audit.after
+    );
     let title = LibFile::load(root.join("Title.Lib"))?;
     let (regions, _, _) = localization::read_atlas(include_bytes!("../../assets/zh-CN/Title.png"))?;
     for r in &regions {
