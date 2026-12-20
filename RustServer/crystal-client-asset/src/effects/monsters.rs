@@ -25,6 +25,8 @@ pub fn plan_monster(kind: MonsterEffect, cast: Cast, epoch: u64, mut send: impl 
         // 出手 500 ms 后离手，每格飞行 50 ms。骨魔洞弓箭手共用祖玛箭矢。
         Ranged(image @ (24 | 28)) => clip(Missile, Monster(image), 224 + angle * 3, 3, 500, travel),
         Ranged(64 | 92) => clip(Missile, Monster(64), 224 + angle, 1, 500, travel),
+        // ArcherGuard，每方向三帧，再跳过六帧。动画延迟与服务端 ProjectileAttack 一致。
+        Ranged(139) => clip(Missile, Monster(139), 38 + angle * 9, 3, 500, travel),
         Ranged(67) => clip(
             Target,
             DragonGlow,
@@ -86,6 +88,13 @@ mod tests {
         assert_eq!(axe.step(90), 0);
         let arrow = &effects(MonsterEffect::Ranged(92))[0];
         assert_eq!((arrow.start, arrow.library), (228, Library::Monster(64)));
+        let sentry = &effects(MonsterEffect::Ranged(139))[0];
+        assert_eq!(
+            (sentry.start, sentry.count, sentry.library),
+            (74, 3, Library::Monster(139))
+        );
+        assert_eq!((sentry.at, sentry.duration), (620, 200));
+        assert_eq!(sentry.step(90), 0);
         let bolt = effects(MonsterEffect::Ranged(73));
         assert_eq!([bolt[0].start, bolt[1].start], [256, 328]);
         assert!(effects(MonsterEffect::Ranged(500)).is_empty());

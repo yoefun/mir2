@@ -319,6 +319,40 @@ impl Batch {
                     self.0.entry(sid).or_default().loot();
                 }
             }
+            GuardAttack {
+                object_id,
+                map_index,
+                origin,
+                facing,
+                strike,
+                direction,
+            } => {
+                let viewers = near(map_index, origin.x, origin.y);
+                let object_id = object_id as u32;
+                self.many(
+                    &viewers,
+                    SObjectAttack {
+                        object_id,
+                        location_x: strike.x,
+                        location_y: strike.y,
+                        direction,
+                        spell: 0,
+                        level: 0,
+                        attack_type: 0,
+                    }
+                    .encode(),
+                );
+                self.many(
+                    &viewers,
+                    SObjectTurn(SObjectTurnWalkRun {
+                        object_id,
+                        location_x: origin.x,
+                        location_y: origin.y,
+                        direction: facing,
+                    })
+                    .encode(),
+                );
+            }
             ObjectAttack {
                 session_id,
                 map_index,

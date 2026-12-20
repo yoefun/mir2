@@ -1994,7 +1994,7 @@ pub fn cast_electric_shock<P: WorldProvider>(
         return;
     }
 
-    let (target_monster_index, target_level, can_tame, max_hp, has_master, is_own_pet, respawn_index) = {
+    let (target_monster_index, target_level, can_tame, max_hp, has_master, is_own_pet) = {
         match world.monsters.get(&map_index) {
             Some(monsters) => {
                 let m = match monsters.iter().find(|m| m.id == target_monster_id && m.hp > 0) {
@@ -2012,7 +2012,6 @@ pub fn cast_electric_shock<P: WorldProvider>(
                     info.stats.get(Stat::HP).max(1),
                     m.owner_session_id.is_some(),
                     m.owner_session_id == Some(session_id),
-                    m.respawn_index,
                 )
             }
             None => return,
@@ -2103,19 +2102,8 @@ pub fn cast_electric_shock<P: WorldProvider>(
 
     if let Some(monsters) = world.monsters.get_mut(&map_index) {
         if let Some(m) = monsters.iter_mut().find(|m| m.id == target_monster_id) {
-            if respawn_index != 0 {
-                if let Some(runtimes) = world.respawns.get_mut(&map_index) {
-                    if let Some(rt) = runtimes
-                        .iter_mut()
-                        .find(|rt| rt.info.respawn_index == respawn_index)
-                    {
-                        if rt.current_count > 0 {
-                            rt.current_count -= 1;
-                        }
-                    }
-                }
-                m.respawn_index = 0;
-            }
+            m.release_spawn(&mut world.respawns);
+            m.respawn_index = 0;
 
             m.is_pet = true;
             m.owner_session_id = Some(session_id);

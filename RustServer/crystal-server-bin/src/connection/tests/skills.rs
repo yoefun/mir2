@@ -14,6 +14,7 @@ mod attacks;
 mod enemies;
 mod attributes;
 mod equipment;
+mod guards;
 mod harvest;
 mod loot;
 mod mining;

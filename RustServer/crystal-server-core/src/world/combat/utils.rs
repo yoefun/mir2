@@ -126,6 +126,12 @@ impl<P: WorldProvider> World<P> {
         if attacker.dead || attacker.map_index != map_index || monster.hp <= 0 || monster.dead {
             return false;
         }
+        // Guard.IsAttackTarget(HumanObject) 拒绝玩家攻击。TownArcher 沿用普通怪物规则。
+        if self.provider.get_monster_info(monster.monster_index)
+            .is_some_and(|info| crate::world::monster::guards::sentry(info.ai))
+        {
+            return false;
+        }
         // Wild monsters (no owner) are always valid targets regardless of
         // AttackMode; map-level NoFight/SafeZone rules are handled elsewhere.
         let owner_sid = match monster.owner_session_id {

@@ -127,6 +127,7 @@ pub struct Actor {
     pub kind: ObjectKind,
     pub name: String,
     pub motion: Motion,
+    guard_slash: Option<Motion>,
     pub hidden: bool,
     pub health: Option<u8>,
     pub health_until: u64,
@@ -135,6 +136,16 @@ pub struct Actor {
 }
 
 impl Actor {
+    /// 守卫回位包与攻击包可同帧到达。仅显示出刀动画，碰撞和选格始终读真实坐标。
+    pub fn display_motion(&self, now: u64) -> Motion {
+        if self.motion.pose == Pose::Idle {
+            if let Some(strike) = self.guard_slash.filter(|s| s.progress(now) < 1.) {
+                return strike;
+            }
+        }
+        self.motion
+    }
+
     pub fn blocking(&self) -> bool {
         !self.hidden
             && !self.motion.pose.is_corpse()

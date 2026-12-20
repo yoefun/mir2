@@ -83,7 +83,7 @@ fn spawn(
     if map.respawns.iter().any(|r| r.monster_index == monster) {
         return;
     }
-    // RespawnRuntime 按地图和 respawn_index 共同记账，不能与同图已有刷新点重号。
+    // 新增刷新点分配同图未用的编号，保留原库里已有的编号和顺序。
     let respawn_index = (1..=i32::MAX)
         .find(|i| map.respawns.iter().all(|r| r.respawn_index != *i))
         .expect("map respawn capacity");

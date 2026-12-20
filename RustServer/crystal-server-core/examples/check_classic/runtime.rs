@@ -6,7 +6,7 @@ use crystal_server_core::world::{
 use crystal_shared_proto::map_types::WorldMapSetupData;
 use std::path::Path;
 
-pub fn audit(db: &WorldDatabase, root: &Path) -> Result<(), String> {
+pub fn audit(db: &WorldDatabase, root: &Path, output: Option<&Path>) -> Result<(), String> {
     let config = WorldConfig::new(
         root.join("Maps"),
         root.join("Envir/Routes"),
@@ -21,6 +21,7 @@ pub fn audit(db: &WorldDatabase, root: &Path) -> Result<(), String> {
         false,
         false,
     );
+    super::patrol::audit(db, &config, output)?;
     let mut world = World::new(db.clone().into_runtime(), config);
     let mut count = 0;
     let mut enter = |map_index, x, y| {

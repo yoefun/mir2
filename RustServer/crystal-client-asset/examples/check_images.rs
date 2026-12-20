@@ -118,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 add(a.library, index);
             }
         };
-        for id in [24, 28, 64, 73, 75, 77, 92, 93, 99, 100, 101, 102] {
+        for id in [24, 28, 64, 73, 75, 77, 92, 93, 99, 100, 101, 102, 139] {
             plan_monster(MonsterEffect::Ranged(id), cast, 1, &mut check);
         }
         for owner in 1..=3 {
@@ -138,11 +138,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for id in [
-        10, 24, 28, 41, 61, 62, 64, 67, 69, 73, 75, 77, 92, 93, 99, 100, 101, 102,
+        0, 1, 10, 24, 28, 41, 61, 62, 64, 67, 69, 73, 75, 77, 92, 93, 99, 100, 101, 102, 139,
     ] {
         let book = Library::Monster(id);
         let lib = LibFile::load(root.join(book.filename().unwrap()))?;
-        for action in [9, 10, 14, 24] {
+        let actions: &[u8] = if matches!(id, 0 | 1 | 139) {
+            &[0, 1, 9, 14]
+        } else {
+            &[9, 10, 14, 24]
+        };
+        for &action in actions {
             let Some(frame) = lib.frame(action) else {
                 continue;
             };

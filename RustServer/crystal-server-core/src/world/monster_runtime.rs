@@ -1,25 +1,17 @@
 use rand::Rng;
 use rand::thread_rng;
 use tracing::debug;
-use crate::world::content;
+pub use super::monster::routes::RoutePoint;
+use super::monster::routes::read_patrol;
 use crate::combat::compute_physical_melee_with_crit;
 use crate::stats::{Stat, Stats};
 use crate::world::map::{self, RespawnInfo};
 use crate::world::monster::{MonsterAiState, MonsterInstance};
 use crate::world::provider::WorldProvider;
-use crate::world::types::AttackMode;
 use crate::world::PoisonType;
-use crate::world::configs::setup_config;
 use crate::world::Spell;
 
 use super::{World, WorldEvent, PendingMagicHit, SessionId};
-
-#[derive(Clone, Debug)]
-pub struct RoutePoint {
-    pub x: i32,
-    pub y: i32,
-    pub delay_ms: i64,
-}
 
 /// Runtime state for a single RespawnInfo entry on a map. This mirrors a subset
 /// of the C# MapRespawn fields so that we can later drive timed respawns from
@@ -28,19 +20,27 @@ pub struct RoutePoint {
 pub struct RespawnRuntime {
     pub info: RespawnInfo,
     pub map_index: i32,
-    /// Current number of monsters spawned for this respawn point. This will be
-    /// kept in sync with the World.monsters list once death/despawn logic is
-    /// implemented.
+    /// 仍占用此刷新点名额的怪物数，包含潜地状态。
     pub current_count: u16,
-    /// Next time (in ms since Unix epoch) when this respawn should attempt to
-    /// spawn more monsters. This will be derived from RespawnInfo.delay and
-    /// random_delay once World::update starts driving spawns.
+    /// 世界时间达到此毫秒数时尝试补齐名额。
     pub next_spawn_time_ms: i64,
     pub next_spawn_tick: u64,
-    /// Simple error counter mirroring the C# MapRespawn.ErrorCount field; for
-    /// now it is unused but reserved for future spawn failure backoff.
+    /// 此刷新点连续生成失败的次数。
     pub error_count: u8,
     pub route_points: Option<Vec<RoutePoint>>,
+}
+
+impl MonsterInstance {
+    /// 运行时行号在地图初始化后保持稳定。重复结算或转移宠物不会再次扣除名额。
+    pub(in crate::world) fn release_spawn(
+        &mut self,
+        respawns: &mut std::collections::HashMap<i32, Vec<RespawnRuntime>>,
+    ) {
+        let Some(slot) = self.spawn_slot.take() else { return };
+        if let Some(rt) = respawns.get_mut(&self.map_index).and_then(|rows| rows.get_mut(slot)) {
+            rt.current_count = rt.current_count.saturating_sub(1);
+        }
+    }
 }
 
 impl<P: WorldProvider> World<P> {
@@ -57,55 +57,15 @@ impl<P: WorldProvider> World<P> {
         let mut runtimes=Vec::new();
         for spawn in &map.info.respawns {
             if spawn.monster_index<=0 || self.provider.get_monster_info(spawn.monster_index).is_none(){continue}
-            let spawned=self.create_monsters_from_respawn(map,spawn);
+            let spawned=self.create_monsters_from_respawn(map, spawn, runtimes.len());
             let current_count=spawned.len() as u16;
             self.register_spawns(map_index,spawned);
             runtimes.push(RespawnRuntime{
                 info:spawn.clone(),map_index,current_count,next_spawn_time_ms:0,
-                next_spawn_tick:0,error_count:0,route_points:self.load_route_points(&spawn.route_path)
+                next_spawn_tick:0,error_count:0,route_points:read_patrol(&self.config.routes_path, &spawn.route_path)
             });
         }
         self.respawns.insert(map_index,runtimes);
-    }
-
-    fn load_route_points(&self, route_path: &str) -> Option<Vec<RoutePoint>> {
-        if route_path.is_empty() {
-            return None;
-        }
-
-        let file_name = format!("{route_path}.txt");
-        let full_path = self.config.routes_path.join(file_name);
-
-        let contents = content::read_to_string(&full_path).ok()?;
-        let mut points = Vec::new();
-
-        for line in contents.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-
-            let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
-            if parts.len() < 2 {
-                continue;
-            }
-
-            let Ok(x) = parts[0].parse::<i32>() else { continue };
-            let Ok(y) = parts[1].parse::<i32>() else { continue };
-            let delay_ms = if parts.len() >= 3 {
-                parts[2].parse::<i64>().unwrap_or(0)
-            } else {
-                0
-            };
-
-            points.push(RoutePoint { x, y, delay_ms });
-        }
-
-        if points.is_empty() {
-            None
-        } else {
-            Some(points)
-        }
     }
 
     /// 只复制刚进入视野的怪物。宠物和主人同图时即使暂时超距也继续跟踪。
@@ -281,7 +241,7 @@ impl<P: WorldProvider> World<P> {
 
             let mut tmp = base_info.clone();
             tmp.count = needed;
-            let spawned = self.create_monsters_from_respawn(&map, &tmp);
+            let spawned = self.create_monsters_from_respawn(&map, &tmp, rt_index);
 
             let actual = spawned.len() as u16;
             if actual == 0 {
@@ -586,7 +546,8 @@ impl<P: WorldProvider> World<P> {
             // iterate over monsters mutably.
             let hostile_monsters: Vec<(u64, i32, i32, i32)> = if monsters.iter().any(|m|m.is_pet && m.hp>0) { monsters
                 .iter()
-                .filter(|m| m.hp > 0 && !m.is_pet)
+                .filter(|m| m.hp > 0 && !m.is_pet && self.provider.get_monster_info(m.monster_index)
+                    .is_some_and(|info| !super::monster::guards::guard(info.ai)))
                 .map(|m| (m.id, m.monster_index, m.x, m.y))
                 .collect() } else { Vec::new() };
 
@@ -1141,485 +1102,6 @@ impl<P: WorldProvider> World<P> {
         }
     }
 
-    fn process_guard_ai(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
-        const GUARD_AIS: [u8; 8] = [6, 57, 58, 102, 103, 104, 105, 113];
-        let map_indices: Vec<i32> = self.monsters.keys().cloned().collect();
-        let mut pending_kills: Vec<(i32, u64, i32, i32, u8)> = Vec::new();
-        let player_positions: Vec<(u32, i32, i32, i32, u8, i32)> = self
-            .players
-            .iter()
-            .filter(|(_, p)| !p.dead && p.hp > 0)
-            .map(|(&sid, p)| (sid, p.map_index, p.x, p.y, p.direction, p.pk_points))
-            .collect();
-        let mut pending_guard_hits: Vec<(u64, i32, u32, i32)> = Vec::new();
-        let mut pending_guard_moves: Vec<(u64, i32, i32, i32, i32, i32)> = Vec::new();
-
-        for map_index in map_indices {
-            // Load the map so that guard movement (both chase and patrol)
-            // can respect bounds and walkability, mirroring the behaviour
-            // used by the generic monster AI.
-            let map = match self.get_or_load_map(map_index) {
-                Some(m) => m,
-                None => continue,
-            };
-
-            let Some(monsters) = self.monsters.get_mut(&map_index) else {
-                continue;
-            };
-
-            let len = monsters.len();
-            for i in 0..len {
-                let (
-                    attack_range,
-                    attack_delay_ms,
-                    guard_x,
-                    guard_y,
-                    guard_ai,
-                    guard_monster_index,
-                    guard_move_speed,
-                ) = {
-                    let m = &monsters[i];
-
-                    if m.hp <= 0 {
-                        continue;
-                    }
-
-                    let Some(info) = self.provider.get_monster_info(m.monster_index) else {
-                        continue;
-                    };
-
-                    if !GUARD_AIS.contains(&info.ai) {
-                        continue;
-                    }
-
-                    let range: i32 = match info.ai {
-                        // IceGuard uses a fixed AttackRange of 8 in C#.
-                        102 => 8,
-                        // KingGuard uses a fixed AttackRange of 10.
-                        105 => 10,
-                        _ => info.view_range as i32,
-                    }
-                    .max(1);
-
-                    let delay_ms = Self::compute_monster_attack_delay_ms(info.attack_speed);
-
-                    (range, delay_ms, m.x, m.y, info.ai, m.monster_index, info.move_speed)
-                };
-
-                if now_ms < monsters[i].next_attack_time_ms {
-                    continue;
-                }
-
-                // 守卫只检查攻击范围内的候选者。同距离仍按原始刷怪顺序决定目标。
-                let mut best_monster: Option<(usize, i32)> = None;
-                monsters.nearby(guard_x, guard_y, attack_range as u32, None, |j, t| {
-                    if t.hp <= 0 || (t.x == guard_x && t.y == guard_y) {
-                        return;
-                    }
-                    let Some(t_info) = self.provider.get_monster_info(t.monster_index) else {
-                        return;
-                    };
-                    if GUARD_AIS.contains(&t_info.ai) || matches!(t_info.ai, 1 | 2 | 3) {
-                        return;
-                    }
-                    // 大刀守卫只攻击红名的宠物，道士守卫只攻击主人未处于和平模式的宠物。
-                    if let Some(sid) = t.owner_session_id {
-                        let owner = self.players.get(&sid);
-                        let permitted = match guard_ai {
-                            6 | 113 => owner.is_some_and(|p| p.pk_points >= 200),
-                            58 => owner.is_some_and(|p| AttackMode::from_u8(p.attack_mode) != AttackMode::Peace),
-                            _ => true,
-                        };
-                        if !permitted {
-                            return;
-                        }
-                    }
-                    let dist = guard_x.abs_diff(t.x).max(guard_y.abs_diff(t.y)) as i32;
-                    if best_monster.is_none_or(|(old, d)| (dist, j) < (d, old)) {
-                        best_monster = Some((j, dist));
-                    }
-                });
-
-                // Optionally select the best red-name player target for PK guards.
-                let mut best_player: Option<(u32, i32, i32, u8, i32)> = None;
-                let can_attack_players = matches!(guard_ai, 6 | 58 | 113);
-
-                if can_attack_players {
-                    for (sid, p_map, px, py, p_dir, pk_points) in
-                        player_positions.iter().copied()
-                    {
-                        if p_map != map_index {
-                            continue;
-                        }
-
-                        if pk_points < 200 {
-                            continue;
-                        }
-
-                        let dx = px - guard_x;
-                        let dy = py - guard_y;
-                        let dist = dx.abs().max(dy.abs());
-                        if dist == 0 || dist > attack_range {
-                            continue;
-                        }
-
-                        match best_player {
-                            None => best_player = Some((sid, px, py, p_dir, dist)),
-                            Some((_, _, _, _, best_dist)) if dist < best_dist => {
-                                best_player = Some((sid, px, py, p_dir, dist));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-
-                // Choose between a monster or player target based on distance
-                // (prefer the closer one; on ties, prefer players to punish PK).
-                let mut target_is_player = false;
-                let mut target_id: u64 = 0;
-                let mut target_sid: u32 = 0;
-                let target_x: i32;
-                let target_y: i32;
-                let target_dir: u8;
-
-                match (best_player, best_monster) {
-                    (Some((sid, px, py, p_dir, p_dist)), Some((m_idx, m_dist))) => {
-                        if p_dist <= m_dist {
-                            target_is_player = true;
-                            target_sid = sid;
-                            target_x = px;
-                            target_y = py;
-                            target_dir = p_dir;
-                        } else {
-                            let t = &monsters[m_idx];
-                            target_id = t.id;
-                            target_x = t.x;
-                            target_y = t.y;
-                            target_dir = t.direction;
-                        }
-                    }
-                    (Some((sid, px, py, p_dir, _)), None) => {
-                        target_is_player = true;
-                        target_sid = sid;
-                        target_x = px;
-                        target_y = py;
-                        target_dir = p_dir;
-                    }
-                    (None, Some((m_idx, _))) => {
-                        let t = &monsters[m_idx];
-                        target_id = t.id;
-                        target_x = t.x;
-                        target_y = t.y;
-                        target_dir = t.direction;
-                    }
-                    (None, None) => {
-                        // No valid target this tick; attempt patrol for
-                        // stationary guard types that are configured with
-                        // a route (Guard/TownArcher/TaoGuard).
-                        if matches!(guard_ai, 6 | 57 | 58) {
-                            if let Some(respawns) = self.respawns.get(&map_index) {
-                                let guard_respawn_index = monsters[i].respawn_index;
-                                if let Some(rt) = respawns
-                                    .iter()
-                                    .find(|rt| rt.info.respawn_index == guard_respawn_index)
-                                {
-                                    if let Some(route_points) = &rt.route_points {
-                                        if !route_points.is_empty() {
-                                            let guard = &mut monsters[i];
-
-                                            // Respect per-waypoint delay.
-                                            if guard.route_wait_until_ms > 0
-                                                && now_ms < guard.route_wait_until_ms
-                                            {
-                                                // Still waiting at current waypoint.
-                                            } else {
-                                                let len = route_points.len() as i32;
-                                                if guard.route_index < 0
-                                                    || guard.route_index >= len
-                                                {
-                                                    guard.route_index = 0;
-                                                }
-
-                                                let idx = guard.route_index as usize;
-                                                let point = &route_points[idx];
-
-                                                if guard.x == point.x && guard.y == point.y {
-                                                    // Arrived: apply delay and advance to next
-                                                    // waypoint.
-                                                    if point.delay_ms > 0 {
-                                                        guard.route_wait_until_ms = now_ms
-                                                            .saturating_add(point.delay_ms);
-                                                    } else {
-                                                        guard.route_wait_until_ms = 0;
-                                                    }
-
-                                                    let mut next = guard.route_index + 1;
-                                                    if next >= len {
-                                                        next = 0;
-                                                    }
-                                                    guard.route_index = next;
-                                                } else {
-                                                    // Step one tile towards the current waypoint,
-                                                    // gated by the monster's movement cooldown.
-                                                    if guard.next_move_time_ms == 0
-                                                        || now_ms >= guard.next_move_time_ms
-                                                    {
-                                                        let dx = point.x - guard.x;
-                                                        let dy = point.y - guard.y;
-                                                        let step_x = dx.clamp(-1, 1);
-                                                        let step_y = dy.clamp(-1, 1);
-
-                                                        if step_x != 0 || step_y != 0 {
-                                                            let new_x = guard.x.saturating_add(step_x);
-                                                            let new_y = guard.y.saturating_add(step_y);
-
-                                                            // Reject patrol moves that go
-                                                            // outside map bounds or into
-                                                            // blocked cells, mirroring the
-                                                            // generic monster movement checks.
-                                                            if new_x < 0 || new_y < 0 {
-                                                                continue;
-                                                            }
-                                                            if guard.x < 0 || guard.y < 0 {
-                                                                continue;
-                                                            }
-
-                                                            let from_x = guard.x as u16;
-                                                            let from_y = guard.y as u16;
-                                                            let to_x = new_x as u16;
-                                                            let to_y = new_y as u16;
-
-                                                            if to_x >= map.width || to_y >= map.height {
-                                                                continue;
-                                                            }
-
-                                                            if !map.can_move(from_x, from_y, to_x, to_y)
-                                                            {
-                                                                continue;
-                                                            }
-
-                                                            let old_x = guard.x;
-                                                            let old_y = guard.y;
-                                                            guard.x = new_x;
-                                                            guard.y = new_y;
-
-                                                            pending_guard_moves.push((
-                                                                guard.id,
-                                                                map_index,
-                                                                old_x,
-                                                                old_y,
-                                                                new_x,
-                                                                new_y,
-                                                            ));
-
-                                                            let delay = Self::
-                                                                compute_monster_move_delay_ms(
-                                                                    guard_move_speed,
-                                                                );
-                                                            guard.next_move_time_ms = now_ms
-                                                                .saturating_add(delay);
-
-                                                            events.push(
-                                                                WorldEvent::ObjectLocation {
-                                                                    object_id: guard.id,
-                                                                    map_index,
-                                                                    x: guard.x,
-                                                                    y: guard.y,
-                                                                    direction: guard.direction,
-                                                                },
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        continue;
-                    }
-                }
-
-                // For chase-type guards (IceGuard, ElementGuard, DemonGuard,
-                // KingGuard), move one tile towards the target when it is
-                // currently outside their attack range, mirroring the C#
-                // MoveTo(Target.CurrentLocation) behaviour in
-                // IceGuard/ElementGuard/KingGuard.ProcessTarget and the base
-                // MonsterObject logic used by DemonGuard.
-                if matches!(guard_ai, 102 | 103 | 104 | 105) {
-                    let dist = (target_x - guard_x).abs().max((target_y - guard_y).abs());
-                    if dist > attack_range {
-                        let guard = &mut monsters[i];
-
-                        if guard.next_move_time_ms == 0 || now_ms >= guard.next_move_time_ms {
-                            let dx = target_x - guard.x;
-                            let dy = target_y - guard.y;
-                            let step_x = dx.clamp(-1, 1);
-                            let step_y = dy.clamp(-1, 1);
-
-                            if step_x != 0 || step_y != 0 {
-                                let new_x = guard.x.saturating_add(step_x);
-                                let new_y = guard.y.saturating_add(step_y);
-
-                                // Respect map bounds and walkability when
-                                // chasing, just like generic monsters do.
-                                if new_x < 0 || new_y < 0 {
-                                    continue;
-                                }
-                                if guard.x < 0 || guard.y < 0 {
-                                    continue;
-                                }
-
-                                let from_x = guard.x as u16;
-                                let from_y = guard.y as u16;
-                                let to_x = new_x as u16;
-                                let to_y = new_y as u16;
-
-                                if to_x >= map.width || to_y >= map.height {
-                                    continue;
-                                }
-
-                                if !map.can_move(from_x, from_y, to_x, to_y)
-                                {
-                                    continue;
-                                }
-
-                                let old_x = guard.x;
-                                let old_y = guard.y;
-                                guard.x = new_x;
-                                guard.y = new_y;
-
-                                pending_guard_moves.push((
-                                    guard.id,
-                                    map_index,
-                                    old_x,
-                                    old_y,
-                                    new_x,
-                                    new_y,
-                                ));
-
-                                let delay =
-                                    Self::compute_monster_move_delay_ms(guard_move_speed);
-                                guard.next_move_time_ms =
-                                    now_ms.saturating_add(delay);
-
-                                events.push(WorldEvent::ObjectLocation {
-                                    object_id: guard.id,
-                                    map_index,
-                                    x: guard.x,
-                                    y: guard.y,
-                                    direction: guard.direction,
-                                });
-                            }
-                        }
-
-                        // Skip attacking this tick; the guard has spent its
-                        // action moving towards the target instead.
-                        continue;
-                    }
-                }
-
-                let guard_id;
-                let guard_x;
-                let guard_y;
-                let guard_dir;
-                {
-                    let guard = &mut monsters[i];
-                    guard_id = guard.id;
-                    guard_x = guard.x;
-                    guard_y = guard.y;
-
-                    let dx = target_x - guard.x;
-                    let dy = target_y - guard.y;
-                    let sx = dx.clamp(-1, 1);
-                    let sy = dy.clamp(-1, 1);
-                    guard.direction = match (sx, sy) {
-                        (0, -1) => 0,
-                        (1, -1) => 1,
-                        (1, 0) => 2,
-                        (1, 1) => 3,
-                        (0, 1) => 4,
-                        (-1, 1) => 5,
-                        (-1, 0) => 6,
-                        (-1, -1) => 7,
-                        _ => guard.direction,
-                    };
-                    guard.next_attack_time_ms = now_ms.saturating_add(attack_delay_ms);
-                    guard_dir = guard.direction;
-                }
-
-                // Emit the guard's attack using its own position and facing,
-                // mirroring C# where ObjectAttack carries the attacker's
-                // location and direction rather than the strike tile. The
-                // client derives hit cells from this data.
-                events.push(WorldEvent::ObjectAttack {
-                    session_id: guard_id as u32,
-                    map_index,
-                    x: guard_x,
-                    y: guard_y,
-                    direction: guard_dir,
-                    spell: 0,
-                    level: 0,
-                    attack_type: 0,
-                });
-
-                if target_is_player {
-                    pending_guard_hits.push((
-                        guard_id,
-                        map_index,
-                        target_sid,
-                        guard_monster_index,
-                    ));
-                } else {
-                    pending_kills.push((map_index, target_id, target_x, target_y, target_dir));
-                }
-            }
-        }
-        // Apply deferred occupancy updates for guards that moved along their
-        // patrol routes. These must be done outside the main loop to avoid
-        // borrowing self.monsters mutably at the same time as calling
-        // occupancy helpers that also take &mut self.
-        for (guard_id, map_index, old_x, old_y, new_x, new_y) in pending_guard_moves {
-            self.remove_monster_from_occupancy(guard_id, map_index, old_x, old_y);
-            self.add_monster_to_occupancy(guard_id, map_index, new_x, new_y);
-        }
-        for (map_index, target_id, x, y, direction) in pending_kills {
-            // For guard-instakilled monsters, mark them as dead and clear
-            // their AI/target state, but keep the MonsterInstance in the
-            // monsters list so the client can continue to render a corpse
-            // after receiving SObjectDied. We also remove dynamic occupancy so
-            // that the corpse no longer blocks movement.
-            if let Some(monsters) = self.monsters.get_mut(&map_index) {
-                if let Some(m) = monsters.iter_mut().find(|m| m.id == target_id) {
-                    if m.hp > 0 {
-                        m.hp = 0;
-                    }
-                    m.ai_state = MonsterAiState::Idle;
-                    m.target_session_id = None;
-                }
-            }
-
-            // Use the strike coordinates captured in pending_kills for
-            // occupancy removal to avoid needing a second mutable borrow of
-            // self.monsters here.
-            self.remove_monster_from_occupancy(target_id, map_index, x, y);
-
-            events.push(WorldEvent::MonsterDied {
-                object_id: target_id,
-                map_index,
-                x,
-                y,
-                direction,
-            });
-        }
-
-        for (monster_id, map_index, target_sid, monster_index) in pending_guard_hits {
-            self.schedule_guard_hit(monster_id, map_index, target_sid, monster_index);
-        }
-    }
-
     fn update_respawn_tick_counter(&mut self, now_ms: i64) {
         let base_minutes = i64::from(self.respawn_base_spawn_rate_minutes.max(1));
         let tick_ms = base_minutes.saturating_mul(60_000);
@@ -1700,11 +1182,15 @@ impl<P: WorldProvider> World<P> {
         &mut self,
         map: &map::Map,
         respawn: &RespawnInfo,
+        spawn_slot: usize,
     ) -> Vec<MonsterInstance> {
         let Some(info)=self.provider.get_monster_info(respawn.monster_index) else{return Vec::new()};
         let base_hp=info.stats.get(Stat::HP).max(1);
         let digging = Self::starts_underground(info.ai);
         let opens_hole = info.ai == 24;
+        let direction = if super::monster::guards::guard(info.ai) && respawn.direction < 8 {
+            respawn.direction
+        } else { 0 };
         let next_attack_time_ms = if info.ai == 13 {
             self.time_ms.saturating_add(Self::compute_monster_attack_delay_ms(info.attack_speed))
         } else { 0 };
@@ -1754,13 +1240,14 @@ impl<P: WorldProvider> World<P> {
                 y,
                 home_x: x,
                 home_y: y,
-                direction: 0,
+                direction,
                 hp: base_hp,
                 is_pet: false,
                 pet_level:0,max_pet_level:0,pet_experience:0,
                 owner_session_id: None,
                 pet_kind: None,
                 respawn_index: respawn.respawn_index,
+                spawn_slot: Some(spawn_slot),
                 ai_state: MonsterAiState::Idle,
                 target_session_id: None,
                 next_move_time_ms: 0,
@@ -1833,55 +1320,17 @@ impl<P: WorldProvider> World<P> {
         }
     }
 
-    /// Record that a monster has died. Instead of immediately removing it
-    /// from the monsters list, flag it as dead and set a corpse timeout so
-    /// that the client can render the corpse for a short period, mirroring C#
-    /// MonsterObject.Dead / DeadTime behaviour.
+    /// 死亡时释放占格与刷新名额，尸体留在原地十秒供客户端显示和采集。
     pub fn mark_monster_dead(&mut self, map_index: i32, monster_id: u64) {
-        // First, locate the monster instance and mark it as dead while we
-        // hold a mutable borrow to the monsters list. Extract the position
-        // and respawn_index we need for subsequent occupancy / respawn
-        // updates, then drop the borrow before mutating other fields on self.
-        let mut corpse_meta: Option<(i32, i32, i32)> = None;
-
-        if let Some(monsters) = self.monsters.get_mut(&map_index) {
-            if let Some(m) = monsters.iter_mut().find(|m| m.id == monster_id) {
-                // Mark as dead and set a corpse timeout similar to C#
-                // MonsterObject.DeadTime = Envir.Time + DeadDelay. We
-                // approximate DeadDelay with a fixed 10 seconds window so
-                // that corpses remain visible for a short time before being
-                // removed from the world.
-                m.hp = 0;
-                m.dead = true;
-                let base_time = self.time_ms.max(0);
-                let corpse_lifetime_ms: i64 = 10_000;
-                m.dead_until_ms = base_time.saturating_add(corpse_lifetime_ms);
-
-                corpse_meta = Some((m.x, m.y, m.respawn_index));
-            }
-        }
-
-        if let Some((x, y, respawn_index)) = corpse_meta {
-            // Clear dynamic occupancy so that the cell is no longer blocking
-            // for players or other monsters, but keep the monster instance in
-            // the list so that visibility can still see it as a corpse.
-            self.remove_monster_from_occupancy(monster_id, map_index, x, y);
-
-            // Decrement respawn runtime counts immediately so that spawn logic
-            // can consider this monster slot free, matching the C# behaviour
-            // where the respawn system reacts to death rather than corpse
-            // removal time.
-            if let Some(runtimes) = self.respawns.get_mut(&map_index) {
-                if let Some(rt) = runtimes
-                    .iter_mut()
-                    .find(|rt| rt.info.respawn_index == respawn_index)
-                {
-                    if rt.current_count > 0 {
-                        rt.current_count -= 1;
-                    }
-                }
-            }
-        }
+        let Some(m) = self.monsters.get_mut(&map_index)
+            .and_then(|list| list.iter_mut().find(|m| m.id == monster_id && !m.dead))
+        else { return };
+        m.hp = 0;
+        m.dead = true;
+        m.dead_until_ms = self.time_ms.max(0).saturating_add(10_000);
+        m.release_spawn(&mut self.respawns);
+        let (x, y) = (m.x, m.y);
+        self.remove_monster_from_occupancy(monster_id, map_index, x, y);
     }
 
     /// Remove monsters whose corpse timeout has expired. This is called from

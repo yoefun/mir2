@@ -216,3 +216,10 @@ Bevy	生命魔力和经验条限制边界并保留最小可见像素	game::hud::
 Bevy	十五人完整面板、移出权限、动态坐标与迟到位置包清理	tests::full_party_panel_and_map_markers_ignore_stale_locations_without_rebuilding_on_steps
 视野	密集地图分块边缘、超大视野、出包顺序和尸体清理	connection::tests::skills::visibility::dense_view_preserves_spawn_order_and_exact_edges_across_walks_and_corpse_cleanup
 视野	宠物超距仅主人可见，召回和移除后重建索引	connection::tests::skills::visibility::owner_tracks_a_distant_pet_exactly_once_and_swap_removal_cannot_stale_the_index
+守卫	同号刷新点各自巡逻、停留与占格等待	connection::tests::skills::guards::duplicate_spawn_numbers_keep_separate_patrol_points_waits_and_collision
+守卫	远处路点直线受墙阻挡时绕行	connection::tests::skills::guards::guard_walks_around_a_wall_for_a_distant_waypoint
+守卫	刀卫免疫玩家伤害并在命中前复查红名	connection::tests::skills::guards::sentry_rejects_player_damage_and_rechecks_murder_points_before_impact
+守卫	道士守卫选取和命中宠物时复查主人模式	connection::tests::skills::guards::tao_guard_checks_pet_owner_mode_at_selection_and_impact
+守卫	城镇弓箭手仅向红名玩家放箭并按距离延迟命中	connection::tests::skills::guards::town_archer_ignores_monsters_and_only_releases_at_a_red_player
+守卫	双守卫出刀回位、双端同步、单次死亡及重刷	connection::tests::skills::guards::two_guards_return_to_posts_and_share_one_delayed_kill_and_respawn
+守卫	路线坐标、毫秒停留、空列和损坏记录处理	world::monster::routes::patrol_csv_preserves_delays_skips_bad_coordinates_and_tolerates_invalid_waits

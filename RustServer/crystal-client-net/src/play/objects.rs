@@ -41,6 +41,7 @@ impl Play {
                 kind,
                 name,
                 motion,
+                guard_slash: None,
                 hidden,
                 health: None,
                 health_until: 0,
@@ -55,6 +56,9 @@ impl Play {
         if self.is_me(m.object_id) {
             self.location(location, m.direction, now, false);
         } else if let Some(obj) = self.nearby.get_mut(&m.object_id) {
+            if pose != Pose::Idle || location != obj.motion.pos {
+                obj.guard_slash = None;
+            }
             obj.motion.set(location, m.direction, pose, now);
         }
     }
@@ -63,6 +67,7 @@ impl Play {
         let motion = if self.is_me(id) {
             &mut self.motion
         } else if let Some(o) = self.nearby.get_mut(&id) {
+            o.guard_slash = None;
             &mut o.motion
         } else {
             return;
@@ -321,6 +326,22 @@ impl Play {
             Id::ObjectRangeAttack => self.ranged_attack(SObjectRangeAttack::decode(b)?, now),
             Id::ObjectAttack => {
                 let m = SObjectAttack::decode(b)?;
+                if let Some(actor) = self.nearby.get_mut(&m.object_id).filter(|a| {
+                    matches!(a.kind, ObjectKind::Monster(0 | 1))
+                        && !a.hidden
+                        && !a.motion.pose.is_corpse()
+                        && m.direction < 8
+                }) {
+                    let mut strike = actor.motion;
+                    strike.set(
+                        pos(m.location_x, m.location_y),
+                        m.direction,
+                        Pose::Swing,
+                        now,
+                    );
+                    actor.guard_slash = Some(strike);
+                    return Ok(true);
+                }
                 let pose = if m.attack_type == 1
                     && self
                         .nearby

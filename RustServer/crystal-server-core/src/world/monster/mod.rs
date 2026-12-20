@@ -1,4 +1,6 @@
 pub(crate) mod attacks;
+pub(crate) mod guards;
+pub mod routes;
 pub(crate) mod spatial;
 use crate::stats::Stats;
 use crate::world::drop::DropInfo;
@@ -64,9 +66,10 @@ pub struct MonsterInstance {
     pub pet_experience:u32,
     pub owner_session_id: Option<u32>,
     pub pet_kind: Option<PetKind>,
-    /// Respawn index from RespawnInfo, used to update runtime respawn counts
-    /// when the monster dies or despawns.
+    /// 保留原始数据编号。比奇等地图包含多条同号甚至为零的记录。
     pub respawn_index: i32,
+    /// 同图运行时表中的行号，驯服或死亡结算时取走，召唤物从不占用刷怪名额。
+    pub(crate) spawn_slot: Option<usize>,
     /// Simple runtime AI state for this monster. More detailed behaviour
     /// (timers, pathing, etc.) will be layered on top of this enum.
     pub ai_state: MonsterAiState,
@@ -79,7 +82,7 @@ pub struct MonsterInstance {
     /// allowed to perform a melee attack, mirroring C# MonsterObject.
     /// AttackTime / AttackSpeed.
     pub next_attack_time_ms: i64,
-    /// 掷斧骷髅尝试退让后的射击窗口。
+    /// 掷斧骷髅退让、城镇弓箭守卫发现目标后的射击窗口。
     pub fear_until_ms: i64,
     /// Next time (ms since epoch in world time) when this monster should
     /// re-run its target search logic, mirroring C# MonsterObject.SearchTime

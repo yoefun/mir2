@@ -3,6 +3,8 @@
 mod bosses;
 #[path = "check_classic/dialogues.rs"]
 mod dialogues;
+#[path = "check_classic/patrol.rs"]
+mod patrol;
 #[path = "check_classic/quests.rs"]
 mod quests;
 #[path = "check_classic/routes.rs"]
@@ -212,7 +214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     quests::audit(&db, output.as_deref())?;
     let moves = dialogues::audit(&db, output.as_deref())?;
     routes::audit(&db, &root, output.as_deref(), moves)?;
-    runtime::audit(&db, &root)?;
+    runtime::audit(&db, &root, output.as_deref())?;
     let obtainable = db
         .obtainable_items(&spawns.iter().copied().collect())
         .into_iter()

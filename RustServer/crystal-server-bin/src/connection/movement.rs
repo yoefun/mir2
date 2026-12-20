@@ -633,7 +633,7 @@ impl LoginConnection {
                 |world::WorldEvent::Poisoned{..}|world::WorldEvent::ObjectPoisoned{..}
                 |world::WorldEvent::PlayerPushed{..}|world::WorldEvent::ObjectPushed{..}
                 |world::WorldEvent::ObjectStruck{..}|world::WorldEvent::PlayerDied{..}
-                |world::WorldEvent::MonsterHitPlayer{..}|world::WorldEvent::MonsterDied{..}
+                |world::WorldEvent::GuardAttack{..}|world::WorldEvent::MonsterHitPlayer{..}|world::WorldEvent::MonsterDied{..}
                 |world::WorldEvent::ItemDropped{..}|world::WorldEvent::GoldDropped{..}
                 |world::WorldEvent::MapItemRemoved{..}=>{
                     let local=crate::tick::immediate(&self.world,&self.outboxes,self.session_id,event);

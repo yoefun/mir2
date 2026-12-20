@@ -35,6 +35,7 @@ impl From<&MonsterInstance> for Source {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Aim {
     Player(SessionId),
+    GuardMonster(u64),
     Minotaur(SessionId),
     DarkDevil,
     // 邪恶蜈蚣在抬头半秒后按当时的位置查找目标，包含后来走入的人物。
@@ -79,21 +80,24 @@ impl<P: WorldProvider> World<P> {
         });
     }
 
-    pub(crate) fn schedule_guard_hit(&mut self, id: u64, map: i32, sid: u32, index: i32) {
-        let Some(info) = self.provider.get_monster_info(index) else {
+    pub(crate) fn schedule_guard_hit(
+        &mut self,
+        source: Source,
+        aim: Aim,
+        defense: Defense,
+        delay: i64,
+    ) {
+        let Some(info) = self.provider.get_monster_info(source.index) else {
             return;
         };
-        let lo = info.stats.get(Stat::MinDC).max(0);
-        let power = self
-            .skill_rng
-            .gen_range(lo..=info.stats.get(Stat::MaxDC).max(lo));
-        self.schedule_monster_hit(
-            Source { id, map, index },
-            Aim::Player(sid),
-            power,
-            Defense::Armour,
-            300,
-        );
+        let power = if matches!(aim, Aim::GuardMonster(_)) {
+            i32::MAX
+        } else {
+            let lo = info.stats.get(Stat::MinDC).max(0);
+            self.skill_rng
+                .gen_range(lo..=info.stats.get(Stat::MaxDC).max(lo))
+        };
+        self.schedule_monster_hit(source, aim, power, defense, delay);
     }
 
     pub(crate) fn process_monster_hits(&mut self, now: i64, events: &mut Vec<WorldEvent>) {
@@ -119,6 +123,7 @@ impl<P: WorldProvider> World<P> {
                 stats.add(&m.buff_stats);
                 let ai = info.ai;
                 match hit.aim {
+                    Aim::GuardMonster(id) => self.guard_kill(hit.source, ai, id, events),
                     Aim::Player(sid) => self.monster_hit(hit, sid, ai, &stats, events),
                     Aim::Minotaur(sid) => {
                         let Some(p) = self
@@ -209,7 +214,9 @@ impl<P: WorldProvider> World<P> {
             return;
         };
         // 守卫只打红名，命中时再检查一次。已经离开视野但仍在同图的投射物仍锁定原目标。
-        if matches!(ai, 6 | 58 | 113) && p.pk_points < 200 {
+        // PlayerObject.IsAttackTarget 对刀卫复核红名。城镇弓箭手在选敌时判断，
+        // 已射出的箭按同图在场的普通远攻结算。
+        if crate::world::monster::guards::sentry(ai) && p.pk_points < 200 {
             return;
         }
         let red = p.current_poison_mask & PoisonType::Red as u16 != 0;

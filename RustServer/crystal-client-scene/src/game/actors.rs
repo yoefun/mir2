@@ -40,7 +40,7 @@ pub(crate) struct Damage {
     base_y: f32,
 }
 
-fn owner(play: &Play, id: u32) -> Option<(ObjectKind, Motion, &str, Option<u8>)> {
+fn owner(play: &Play, id: u32, now: u64) -> Option<(ObjectKind, Motion, &str, Option<u8>)> {
     if let Some(u) = play.user.as_ref().filter(|u| u.object_id == id) {
         let kind = ObjectKind::Player {
             class: u.class,
@@ -55,7 +55,7 @@ fn owner(play: &Play, id: u32) -> Option<(ObjectKind, Motion, &str, Option<u8>)>
         if obj.hidden || obj.motion.pos.distance(play.motion.pos) > 22 {
             return None;
         }
-        Some((obj.kind, obj.motion, &obj.name, obj.health))
+        Some((obj.kind, obj.display_motion(now), &obj.name, obj.health))
     }
 }
 
@@ -115,7 +115,7 @@ pub(crate) fn sync(
     roster.epoch = play.map_epoch;
     roster.entities.retain(|&id, (kind, shield, e)| {
         if !changed
-            && owner(play, id).is_some_and(|v| v.0 == *kind)
+            && owner(play, id, link.now).is_some_and(|v| v.0 == *kind)
             && play.condition_of(id).shield == *shield
         {
             return true;
@@ -128,7 +128,7 @@ pub(crate) fn sync(
         if roster.entities.contains_key(&id) {
             continue;
         }
-        let Some((kind, _, name, _)) = owner(play, id) else {
+        let Some((kind, _, name, _)) = owner(play, id, link.now) else {
             continue;
         };
         let shield = play.condition_of(id).shield;
@@ -162,6 +162,7 @@ pub(crate) fn sync(
                     let (color, y) = match kind {
                         ObjectKind::Npc(_) => (JADE, 73.),
                         ObjectKind::Item(_) | ObjectKind::Gold(_) => (GOLD, 17.),
+                        ObjectKind::Monster(0 | 1) => (Color::srgb_u8(135, 206, 235), 66.),
                         ObjectKind::Monster(_) => (RED, 66.),
                         _ if play.is_me(id) => (Color::WHITE, 67.),
                         _ => (PAPER, 67.),
@@ -331,7 +332,7 @@ pub(crate) fn animate(
 ) {
     let play = &link.session.play;
     for (body, mut transform) in &mut bodies {
-        if let Some((kind, motion, _, _)) = owner(play, body.0) {
+        if let Some((kind, motion, _, _)) = owner(play, body.0, link.now) {
             let z = if matches!(
                 kind,
                 ObjectKind::Item(_) | ObjectKind::Gold(_) | ObjectKind::Spell(200 | 201)
@@ -348,7 +349,7 @@ pub(crate) fn animate(
         }
     }
     for (part, mut transform, mut texture, mut vis, mut drawn) in &mut sprites {
-        let Some((_, motion, _, _)) = owner(play, part.id) else {
+        let Some((_, motion, _, _)) = owner(play, part.id, link.now) else {
             continue;
         };
         let selected = play.target == Some(part.id);
@@ -403,7 +404,7 @@ pub(crate) fn animate(
         }
     }
     for (plate, mut label, mut vis) in &mut labels {
-        let Some((kind, _, name, _)) = owner(play, plate.0) else {
+        let Some((kind, _, name, _)) = owner(play, plate.0, link.now) else {
             continue;
         };
         if matches!(kind, ObjectKind::Player { .. }) {
@@ -431,7 +432,7 @@ pub(crate) fn animate(
         }
     }
     for (gauge, mut vis, mut sprite) in &mut gauges {
-        let health = owner(play, gauge.0)
+        let health = owner(play, gauge.0, link.now)
             .and_then(|entry| entry.3)
             .unwrap_or_default();
         let visible = play

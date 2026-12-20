@@ -307,6 +307,15 @@ pub enum WorldEvent {
         experience: i64,
         max_experience: i64,
     },
+    /// 守卫在目标背后出手，真实占地和回位方向不变。
+    GuardAttack {
+        object_id: u64,
+        map_index: i32,
+        origin: crystal_game_model::Position,
+        facing: u8,
+        strike: crystal_game_model::Position,
+        direction: u8,
+    },
     ObjectAttack {
         session_id: SessionId,
         map_index: i32,

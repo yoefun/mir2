@@ -90,6 +90,7 @@ impl<P: WorldProvider> World<P> {
             owner_session_id: Some(session_id),
             pet_kind: Some(pet_kind),
             respawn_index: 0,
+            spawn_slot: None,
             ai_state: MonsterAiState::Idle,
             target_session_id: None,
             next_move_time_ms: self.time_ms.saturating_add(500),

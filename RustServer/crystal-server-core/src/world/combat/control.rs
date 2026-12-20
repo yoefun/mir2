@@ -197,12 +197,8 @@ impl<P: WorldProvider> World<P> {
             {
                 old.main_pet_id = None;
             }
-        } else if let Some(spawn) = self.respawns.get_mut(&map).and_then(|list| {
-            list.iter_mut()
-                .find(|r| r.info.respawn_index == m.respawn_index)
-        }) {
-            spawn.current_count = spawn.current_count.saturating_sub(1);
         }
+        m.release_spawn(&mut self.respawns);
         m.respawn_index = 0;
         m.is_pet = true;
         m.pet_kind = Some(PetKind::WizardTamed);
