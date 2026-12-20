@@ -5,7 +5,7 @@ use crystal_client_net::{
     session::{Phase, Request, Session},
 };
 use crystal_game_model::{terrain::Terrain, Position};
-use crystal_server_core::world::{magic::UserMagic, map, World, WorldProvider};
+use crystal_server_core::world::{magic::UserMagic, map, World, WorldConfig, WorldDatabase, WorldProvider};
 use crystal_server_db::AsyncAccountStore;
 use crystal_server_net::ConnectionHandler;
 use crystal_shared_proto::{
@@ -16,6 +16,7 @@ use crystal_shared_proto::{
 use std::{fs, path::Path, time::Duration};
 use tempfile::TempDir;
 mod consumables;
+mod content;
 mod guild;
 mod inventory;
 mod mine;
@@ -29,9 +30,10 @@ const PASSWORD: &str = "pass123";
 const ROLE: &str = "比奇小侠";
 
 struct Setup {
-    db: Arc<WorldDatabase>,
+    db: RuntimeDatabase,
+    setup: Arc<SessionSetup>,
     config: WorldConfig,
-    world: Arc<Mutex<World<WorldDatabase>>>,
+    world: Arc<Mutex<World<RuntimeDatabase>>>,
     store: Arc<dyn AccountStore>,
     accounts: Arc<Mutex<HashMap<String, u32>>>,
     summaries: Arc<Mutex<HashMap<u32, PlayerVisual>>>,
@@ -151,6 +153,7 @@ impl Setup {
             false,
             false,
         );
+        let db = db.into_runtime();
         let world = Arc::new(Mutex::new(
             World::new(db.clone(), config.clone()).with_skill_seed(176),
         ));
@@ -158,7 +161,8 @@ impl Setup {
             AsyncAccountStore::open(root.join("accounts.db"), Duration::from_secs(120)).unwrap(),
         );
         Self {
-            db: Arc::new(db),
+            setup: Arc::new(SessionSetup::new(&db, config.clone()).unwrap()),
+            db,
             config,
             world,
             store,
@@ -179,8 +183,9 @@ impl Setup {
             fs::copy(root.join(name), self.config.map_path.join(name)).unwrap();
         }
         fs::write(root.join("Configs").join(file), data).unwrap();
+        self.setup = Arc::new(SessionSetup::new(&self.db, self.config.clone()).unwrap());
         *self.world.lock().unwrap() =
-            World::new((*self.db).clone(), self.config.clone()).with_skill_seed(176);
+            World::new(self.db.clone(), self.config.clone()).with_skill_seed(176);
     }
 
     fn client(&self, id: u32) -> Pair {
@@ -188,7 +193,7 @@ impl Setup {
             id,
             self.store.clone(),
             self.db.clone(),
-            self.config.clone(),
+            self.setup.clone(),
             self.world.clone(),
             Arc::new(world::configs::exp_table().clone()),
             self.summaries.clone(),

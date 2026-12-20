@@ -26,7 +26,7 @@ use crystal_shared_proto::login::{
 };
 use crystal_shared_proto::map::SMapInformation;
 use crystal_shared_proto::quest::{SChangeQuest, SCompleteQuest};
-use crystal_shared_proto::item::{SNewItemInfo, SUserStorage, SResizeStorage};
+use crystal_shared_proto::item::{SUserStorage, SResizeStorage};
 use crystal_shared_proto::scene::{
     SBaseStatsInfo,
     SHeroBaseStatsInfo,
@@ -286,15 +286,8 @@ impl LoginConnection {
                 }
             }
 
-            // Send ItemInfo definitions (equivalent to C# PlayerObject.GetItemInfo),
-            // so the client can decode any UserItem instances we may send later.
-            for info in &self.world_db.item_infos {
-                if let Ok(pkt) = SNewItemInfo::from_item_info(info) {
-                    if let Ok(raw) = pkt.encode() {
-                        out.push(Self::encode_raw(raw));
-                    }
-                }
-            }
+            // PlayerObject.GetItemInfo 的顺序不变，早于角色物品实例。
+            out.extend_from_slice(&self.setup.items);
 
             // 1.76 不下发配方，不读取或激活已存的英雄。旧角色的英雄记录原样保留。
             // 扩展版加载入口为 load_character_hero_state 和 apply_loaded_hero_state。

@@ -7,10 +7,10 @@ use bevy_ecs::prelude::{In, IntoSystem, Res, Resource};
 use bevy_time::{Fixed, Time, TimePlugin, Virtual};
 use crystal_server_core::{
     account::AccountStore,
-    world::{siege::SiegeWrite, World, WorldDatabase, WorldEvent},
+    world::{siege::SiegeWrite, RuntimeDatabase, World, WorldEvent},
 };
 
-type SharedWorld = Arc<Mutex<World<WorldDatabase>>>;
+type SharedWorld = Arc<Mutex<World<RuntimeDatabase>>>;
 const STEP: Duration = Duration::from_millis(50);
 
 #[derive(Resource)]
@@ -20,7 +20,7 @@ struct Simulation(SharedWorld);
 struct Persistence(Arc<dyn AccountStore>);
 
 pub(crate) fn advance(
-    world: &mut World<WorldDatabase>,
+    world: &mut World<RuntimeDatabase>,
     now: i64,
     store: &dyn AccountStore,
 ) -> Vec<WorldEvent> {
@@ -95,7 +95,10 @@ mod tests {
             false,
             false,
         );
-        let world = Arc::new(Mutex::new(World::new(WorldDatabase::new(), cfg)));
+        let world = Arc::new(Mutex::new(World::new(
+            crystal_server_core::world::WorldDatabase::new().into_runtime(),
+            cfg,
+        )));
         let ticks = Arc::new(Mutex::new(Vec::new()));
         let recorded = ticks.clone();
         let folder = tempfile::TempDir::new().unwrap();

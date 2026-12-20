@@ -25,9 +25,11 @@ impl<P: WorldProvider> World<P> {
     fn overloaded(&self, player: &PlayerState) -> bool {
         let mut remaining = player.stats.total.get(crate::stats::Stat::BagWeight);
         for item in player.inventory.slots.iter().flatten() {
-            if let Some(&(kind, weight)) = self.item_weights.get(&item.item_index) {
+            if let Some(info) = self.provider.get_item_info(item.item_index) {
                 remaining = remaining.saturating_sub(crystal_game_model::inventory::item_weight(
-                    kind, weight, item.count,
+                    info.item_type,
+                    info.weight,
+                    item.count,
                 ));
                 if remaining < 0 {
                     return true;

@@ -276,7 +276,7 @@ impl LoginConnection {
             if let Some((_, equipment)) = world.player_items(self.session_id) {
                 let slot_name = |slot: usize, empty: &str| -> String {
                     if let Some(item) = equipment.slots.get(slot).and_then(|s| s.as_ref()) {
-                        if let Some(info) = self.world_db.item_infos.iter().find(|i| i.index == item.item_index) {
+                        if let Some(info) = self.world_db.get_item_info(item.item_index) {
                             return display(Kind::Item,info.index,&info.name).into();
                         }
                     }
@@ -787,7 +787,7 @@ impl LoginConnection {
         }
         if !response.flags.is_empty(){self.flush_quest_updates(out);}
         self.siege_page(npc,&key,&mut response,out);
-        let (page,links)=book.visible_page(&response,db.as_ref());
+        let (page,links)=book.visible_page(&response,&db);
         self.npc_links=links;
         let page=self.expand_npc_placeholders(page,Some(display(Kind::Npc,npc.index,&npc.name)));
         if let Ok(raw)=(SNpcResponse{page}).encode(){
@@ -870,7 +870,7 @@ impl LoginConnection {
         };
 
         // Get item info for validation
-        let new_ring_info = match WorldProvider::get_item_info(&*self.world_db, new_ring.item_index) {
+        let new_ring_info = match self.world_db.get_item_info(new_ring.item_index) {
             Some(info) => info,
             None => return,
         };
@@ -894,7 +894,7 @@ impl LoginConnection {
             // Basic validation: check if it's a ring and can be equipped
             // The actual equip validation will be done by can_equip_item_for_player
             // For now, we'll do a simplified check
-            let info = match WorldProvider::get_item_info(&*self.world_db, item.item_index) {
+            let info = match self.world_db.get_item_info(item.item_index) {
                 Some(i) => i,
                 None => return,
             };

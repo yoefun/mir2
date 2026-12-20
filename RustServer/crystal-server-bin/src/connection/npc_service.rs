@@ -18,8 +18,8 @@ use std::{
 
 impl LoginConnection {
     pub(super) fn envir(&self, part: &str) -> PathBuf {
-        let routes = &self.world_config.routes_path;
-        let maps = &self.world_config.map_path;
+        let routes = &self.setup.config.routes_path;
+        let maps = &self.setup.config.map_path;
         [
             routes.parent().unwrap_or(Path::new(".")).join(part),
             maps.parent()

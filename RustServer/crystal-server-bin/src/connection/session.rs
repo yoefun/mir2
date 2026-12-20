@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 
 use crystal_server_core::account::{AccountStore, CharacterSummary};
-use crystal_server_core::world::{self, WorldConfig, WorldDatabase};
+use crystal_server_core::world::{self, RuntimeDatabase};
 use crystal_server_core::world::WorldProvider;
 use crystal_server_core::world::magic::{UserMagic as WorldUserMagic, encode_client_magic_bytes};
 use crystal_shared_proto::io::write_bool;
@@ -28,9 +28,9 @@ impl LoginConnection {
     pub(crate) fn new(
         session_id: world::SessionId,
         store: Arc<dyn AccountStore>,
-        world_db: Arc<WorldDatabase>,
-        world_config: WorldConfig,
-        world: Arc<Mutex<world::World<WorldDatabase>>>,
+        world_db: RuntimeDatabase,
+        setup: Arc<super::SessionSetup>,
+        world: Arc<Mutex<world::World<RuntimeDatabase>>>,
         exp_table: Arc<Vec<i64>>,
         player_summaries: Arc<Mutex<HashMap<world::SessionId, PlayerVisual>>>,
         chat_item_cache: Arc<Mutex<HashMap<u64, UserItemData>>>,
@@ -47,7 +47,7 @@ impl LoginConnection {
             characters: Vec::new(),
             store,
             world_db,
-            world_config,
+            setup,
             world,
             exp_table,
             current_map_index: 0,

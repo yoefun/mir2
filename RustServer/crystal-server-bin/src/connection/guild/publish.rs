@@ -1,12 +1,12 @@
 //! 名单、公告、金币只发给所属行会。附近其他玩家只能看到头顶行会名称。
 use super::{packets, LoginConnection};
-use crystal_server_core::world::{guild::Receipt, SessionId, World, WorldDatabase};
+use crystal_server_core::world::{guild::Receipt, RuntimeDatabase, SessionId, World};
 use crystal_shared_proto::{guild::SGuildStorageGoldChange, scene::SObjectGuildNameChanged};
 
 impl LoginConnection {
     pub(in crate::connection) fn publish_siege_funds(
         &self,
-        world: &World<WorldDatabase>,
+        world: &World<RuntimeDatabase>,
         guild: &crystal_server_core::guild::GuildInfo,
         amount: u32,
         out: &mut Vec<Vec<u8>>,
@@ -91,7 +91,7 @@ impl LoginConnection {
 
     pub(super) fn publish_guild(
         &self,
-        world: &World<WorldDatabase>,
+        world: &World<RuntimeDatabase>,
         receipt: &Receipt,
         out: &mut Vec<Vec<u8>>,
     ) {

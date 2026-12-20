@@ -9,6 +9,9 @@ use crate::quest::QuestInfo;
 use crate::conquest::ConquestInfo;
 use crystal_shared_proto::item_types::ItemInfoData;
 
+mod runtime;
+pub use runtime::RuntimeDatabase;
+
 static EMPTY_BUFF_INFOS: &[BuffInfo] = &[];
 static EMPTY_RECIPE_INFOS: &[RecipeInfo] = &[];
 

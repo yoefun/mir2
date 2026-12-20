@@ -24,8 +24,8 @@ impl LoginConnection {
         }
 
         if let Ok(pkt) = SWorldMapSetupInfo::from_world_map_setup(
-            &self.world_config.world_map_setup,
-            self.world_config.teleport_to_npc_cost,
+            &self.setup.config.world_map_setup,
+            self.setup.config.teleport_to_npc_cost,
         ) {
             if let Ok(raw) = pkt.encode() {
                 out.push(Self::encode_raw(raw));
@@ -46,7 +46,7 @@ impl LoginConnection {
 
         let (width, height) = {
             let info = map_info.clone();
-            let dir = &self.world_config.map_path;
+            let dir = &self.setup.config.map_path;
             match crystal_server_core::world::map::load_map_from_file(info, dir.as_path()) {
                 Ok(m) => (m.width as i32, m.height as i32),
                 Err(e) => {
@@ -212,7 +212,7 @@ impl LoginConnection {
             None => return,
         };
 
-        let cost_i64 = self.world_config.teleport_to_npc_cost as i64;
+        let cost_i64 = self.setup.config.teleport_to_npc_cost as i64;
         if stats.gold < cost_i64 {
             return;
         }
@@ -231,7 +231,7 @@ impl LoginConnection {
         self.current_stats = Some(new_stats.clone());
 
         let lose = SLoseGold {
-            gold: self.world_config.teleport_to_npc_cost as u32,
+            gold: self.setup.config.teleport_to_npc_cost as u32,
         };
         if let Ok(raw) = lose.encode() {
             out.push(Self::encode_raw(raw));
@@ -277,7 +277,7 @@ impl LoginConnection {
         let default_pos = (npc_x, npc_y);
 
         if let Some(info) = self.world_db.get_map_info(map_index).cloned() {
-            let dir = &self.world_config.map_path;
+            let dir = &self.setup.config.map_path;
             match crystal_server_core::world::map::load_map_from_file(info, dir.as_path()) {
                 Ok(map) => {
                     let nx = npc_x.max(0) as u16;

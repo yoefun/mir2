@@ -4,11 +4,13 @@ use std::time::Instant;
 use std::sync::atomic::AtomicU32;
 
 use crystal_server_core::account::{AccountStore, CharacterStats};
-use crystal_server_core::world::{self, WorldConfig, WorldDatabase};
+use crystal_server_core::world::{self, RuntimeDatabase};
 use crystal_shared_proto::item_types::UserItemData;
 use crystal_shared_proto::select::SelectInfo;
 
 mod classic;
+mod setup;
+pub(crate) use setup::SessionSetup;
 pub(crate) mod outbox;
 pub(crate) use outbox::Outboxes;
 #[cfg(test)]
@@ -123,9 +125,9 @@ pub(crate) struct LoginConnection {
     pub(crate) online_accounts: Arc<Mutex<HashMap<String, world::SessionId>>>,
     pub(crate) characters: Vec<SelectInfo>,
     pub(crate) store: Arc<dyn AccountStore>,
-    pub(crate) world_db: Arc<WorldDatabase>,
-    pub(crate) world_config: WorldConfig,
-    pub(crate) world: Arc<Mutex<world::World<WorldDatabase>>>,
+    pub(crate) world_db: RuntimeDatabase,
+    pub(crate) setup: Arc<SessionSetup>,
+    pub(crate) world: Arc<Mutex<world::World<RuntimeDatabase>>>,
     pub(crate) exp_table: Arc<Vec<i64>>,
     pub(crate) current_map_index: i32,
     pub(crate) current_x: i32,

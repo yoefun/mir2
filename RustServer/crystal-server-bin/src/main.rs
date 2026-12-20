@@ -458,7 +458,7 @@ async fn main() -> io::Result<()> {
     world_db.apply_classic_rules();
     tracing::info!("1.76 内容加载完成，地图 {}，物品 {}，NPC {}，技能 {}，任务 {}",
         world_db.map_infos.len(),world_db.item_infos.len(),world_db.npc_infos.len(),world_db.magic_infos.len(), world_db.quest_infos.len());
-    let world_db = Arc::new(world_db);
+    let world_db = world_db.into_runtime();
 
     let world_map_setup = configs::world_map_setup().clone();
 
@@ -480,7 +480,8 @@ async fn main() -> io::Result<()> {
     // Global world instance shared by all connections, mirroring the single-world
     // design of the original C# server. After construction, load any persisted
     // guild definitions from the account store so that guilds survive restarts.
-    let mut world = world::World::new((*world_db).clone(), world_config.clone());
+    let setup = Arc::new(connection::SessionSetup::new(&world_db, world_config.clone())?);
+    let mut world = world::World::new(world_db.clone(), world_config);
     let guilds = store.load_all_guilds()
         .map_err(|e| io::Error::other(format!("加载行会存档失败，已停止启动以避免覆盖原有行会。{e:?}")))?;
     world.init_guilds_from_db(guilds);
@@ -527,8 +528,8 @@ async fn main() -> io::Result<()> {
 
     let factory: HandlerFactory = Arc::new({
         let store = Arc::clone(&store);
-        let world_db = Arc::clone(&world_db);
-        let world_config = world_config.clone();
+        let world_db = world_db.clone();
+        let setup = Arc::clone(&setup);
         let world = Arc::clone(&world);
         let exp_table = Arc::clone(&exp_table);
         let player_summaries = Arc::clone(&player_summaries);
@@ -543,8 +544,8 @@ async fn main() -> io::Result<()> {
             Box::new(LoginConnection::new(
                 session_id,
                 Arc::clone(&store),
-                Arc::clone(&world_db),
-                world_config.clone(),
+                world_db.clone(),
+                Arc::clone(&setup),
                 Arc::clone(&world),
                 Arc::clone(&exp_table),
                 Arc::clone(&player_summaries),
@@ -637,7 +638,7 @@ async fn main() -> io::Result<()> {
 
         let client = reqwest::Client::new();
         let world_for_players = Arc::clone(&world);
-        let world_db_for_players = Arc::clone(&world_db);
+        let world_db_for_players = world_db.clone();
         let player_summaries_for_players = Arc::clone(&player_summaries);
         let token = admin_cfg.admin_token.clone();
         let players_url = format!("{}/internal/players", base);

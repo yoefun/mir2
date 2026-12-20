@@ -178,7 +178,7 @@ fn siege_application_is_leader_only_requires_confirmation_and_recovers_a_single_
     let state = saved(&h);
     a.logout();
     b.logout();
-    let mut restored = World::new((*h.db).clone(), h.config.clone());
+    let mut restored = World::new(h.db.clone(), h.config.clone());
     restored.init_guilds_from_db(h.store.load_all_guilds().unwrap());
     restored.restore_siege(state).unwrap();
     assert_eq!(restored.siege_state().unwrap().battle, Some(battle));

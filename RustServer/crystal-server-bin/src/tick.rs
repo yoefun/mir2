@@ -1,6 +1,6 @@
 //! 将 Bevy 固定帧产生的事件交给连接层。整个批次使用同一份视野，写队列时不持有世界锁。
 use crate::connection::{outbox::Outbox, LoginConnection, Outboxes};
-use crystal_server_core::world::{SessionId, World, WorldDatabase, WorldEvent};
+use crystal_server_core::world::{RuntimeDatabase, SessionId, World, WorldEvent};
 use crystal_shared_proto::{
     magic::{SObjectEffect, SObjectRangeAttack},
     packet::RawPacket,
@@ -9,7 +9,7 @@ use crystal_shared_proto::{
 };
 use std::{collections::HashMap, io, sync::Mutex};
 
-type Game = World<WorldDatabase>;
+type Game = World<RuntimeDatabase>;
 
 pub(crate) fn player_colour(w: &Game, viewer: u32, subject: u32) -> io::Result<RawPacket> {
     let name_colour_argb = w.visible_name_colour(viewer, subject);

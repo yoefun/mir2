@@ -1850,7 +1850,7 @@ impl LoginConnection {
     }
 
     pub(crate) fn send_safezone_border_spells(&self, map_index: i32, out: &mut Vec<Vec<u8>>) {
-        if !self.world_config.safe_zone_border {
+        if !self.setup.config.safe_zone_border {
             return;
         }
 

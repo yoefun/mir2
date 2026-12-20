@@ -168,3 +168,7 @@ PK	和平模式、非法模式与安全区	connection::tests::skills::duel::peac
 Bevy	生命魔力和经验条限制边界并保留最小可见像素	game::hud::life_mana_and_experience_bars_are_bounded_and_leave_one_visible_pixel
 协议	校验职业属性公式字段顺序数量和截断	stats::base::base_stat_fields_match_binary_writer_and_reject_partial_rules
 成长	百分比封顶被动与极限修正值	stats::percentage_limits_passives_and_large_modifiers_are_deterministic
+启动	物品定义预编码逐字节一致且重登顺序不变	connection::tests::content::item_definitions_keep_their_bytes_and_precede_instances_on_each_login
+启动	超限的物品定义在玩家登录前返回错误	connection::tests::content::oversized_item_fails_setup_instead_of_panicking_on_login
+启动	内容快照共享且全表索引等价原查询	connection::tests::content::world_and_sessions_share_the_original_rows_and_lookup_order
+启动	稀疏负数及重复编号仍返回原表首条记录	world::provider::runtime::sparse_negative_and_duplicate_content_ids_keep_the_first_row

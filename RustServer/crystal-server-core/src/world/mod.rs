@@ -43,7 +43,7 @@ pub mod skills;
 pub mod party;
 pub mod trade;
 
-pub use provider::{WorldDatabase, WorldProvider};
+pub use provider::{RuntimeDatabase, WorldDatabase, WorldProvider};
 pub use config::WorldConfig;
 pub use world::{SessionId, World, WorldCommand, WorldEvent, CoreMetrics, CorePlayerInfo, PendingMagicHit};
 pub use player::PlayerState;

@@ -611,8 +611,6 @@ pub enum WorldEvent {
 #[derive(Clone, Debug)]
 pub struct World<P: WorldProvider> {
     pub(crate) provider: P,
-    /// 冲跑时按物品编号查询重量，不重复遍历整张物品表。
-    pub(super) item_weights: HashMap<i32, (u8, u8)>,
     pub(crate) config: WorldConfig,
     pub(crate) time_ms: i64,
     pub(crate) players: HashMap<SessionId, PlayerState>,
@@ -683,7 +681,6 @@ impl<P: WorldProvider> World<P> {
                 && provider.get_map_info(c.palace_index).is_some()
         }).cloned().map(super::siege::Sabuk::new);
         let mut world = World {
-            item_weights: provider.item_infos().iter().map(|i| (i.index, (i.item_type, i.weight))).collect(),
             sabuk,
             started_at_ms:chrono::Utc::now().timestamp_millis(),
             refine_config,
