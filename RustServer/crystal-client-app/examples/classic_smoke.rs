@@ -1,4 +1,6 @@
 //! 与 Test-Classic176.ps1 配套。使用实际图形后端和临时本地服务端，驱动正式交互系统。
+#[path = "classic_smoke/peer.rs"]
+mod peer;
 #[path = "classic_smoke/profile.rs"]
 mod profile;
 
@@ -21,6 +23,7 @@ use std::{env, path::PathBuf, time::Instant};
 
 #[derive(Resource)]
 struct Scenario {
+    port: u16,
     step: u8,
     age: u32,
     started: Instant,
@@ -54,6 +57,7 @@ fn main() {
             unfocused_mode: UpdateMode::Continuous,
         })
         .insert_resource(Scenario {
+            port,
             step: 0,
             age: 0,
             started: Instant::now(),
@@ -68,6 +72,7 @@ fn main() {
 
 fn drive(
     mut state: ResMut<Scenario>,
+    mut peer: Local<Option<peer::Peer>>,
     probe: Res<profile::Probe>,
     scene: Res<State<SceneState>>,
     windows: Query<Entity, With<PrimaryWindow>>,
@@ -84,6 +89,10 @@ fn drive(
     };
     state.age += 1;
     let step = state.step;
+    let now = state.started.elapsed().as_millis() as u64;
+    if let Some(peer) = peer.as_mut() {
+        peer.update(now);
+    }
     if state.started.elapsed().as_secs() > 90 {
         let labels: Vec<_> = labels
             .iter()
@@ -276,16 +285,44 @@ fn drive(
             click(455., 534.)
         }
         45 if has("已完成 1") && has("工艺师的请求") => enter(KeyCode::Escape),
-        46 if !has("任务日志") => enter(KeyCode::KeyO),
-        47 if has("返回选角") => click(370., 524.),
-        48 if *scene.get() == SceneState::Select && has("玛法旅人") => {
+        46 if !has("任务日志") => *peer = Some(peer::Peer::connect(state.port)),
+        47 if peer.as_ref().is_some_and(peer::Peer::ready) => enter(KeyCode::KeyT),
+        48 if has("队伍与好友") && has("0 / 15") => click(325., 111.),
+        49 => {
+            ime.send(Ime::Commit {
+                window,
+                value: peer::FRIEND.into(),
+            });
+        }
+        50 if has(peer::FRIEND) => click(510., 110.),
+        51 if has("2 / 15")
+            && has("队长")
+            && has("比奇省   (")
+            && state.age >= 24
+            && peer.as_ref().unwrap().together(false) =>
+        {
+            capture("party")
+        }
+        52 if !wait("party") => click(567., 223.),
+        53 if has("0 / 15") && peer.as_ref().unwrap().alone() => peer.as_mut().unwrap().invite(now),
+        54 if has("紫霞道友 邀请你组队") => click(425., 352.),
+        55 if has("2 / 15") && has("离队") && peer.as_ref().unwrap().together(true) => {
+            click(568., 224.)
+        }
+        56 if has("0 / 15") && has("拒绝组队") && peer.as_ref().unwrap().alone() => {
+            *peer = None;
+            enter(KeyCode::Escape)
+        }
+        57 if !has("队伍与好友") => enter(KeyCode::KeyO),
+        58 if has("返回选角") => click(370., 524.),
+        59 if *scene.get() == SceneState::Select && has("玛法旅人") => {
             if let Ok(reason) = std::fs::read_to_string(state.out.join("failure.txt")) {
                 panic!("{reason}");
             }
             probe.finish(&state);
             std::fs::write(
                 state.out.join("passed.txt"),
-                "登录、注册、建角、地图、背包、穿戴、人物属性、聊天、接取任务、重登交付与后续任务均通过",
+                "登录、注册、建角、地图、背包、穿戴、人物属性、聊天、接取任务、重登交付、后续任务、两端互邀组队、移出和离队均通过",
             )
             .unwrap();
             exit.send(AppExit::Success);

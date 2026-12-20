@@ -106,7 +106,7 @@ log_filter = "info"
         if ($client.ExitCode -ne 0 -or $server.HasExited -or -not (Test-Path -LiteralPath $result)) {
             throw "联调失败，客户端退出码 $($client.ExitCode)"
         }
-        foreach ($name in 'login','create','select','game','bag','equipment','quests') {
+        foreach ($name in 'login','create','select','game','bag','equipment','quests','party') {
             if ((Get-Item -LiteralPath (Join-Path $tmp "$name.png")).Length -eq 0) { throw "未生成 $name 截图" }
         }
         foreach ($name in 'frames.tsv','render.txt') {

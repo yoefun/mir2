@@ -374,6 +374,7 @@ impl LoginConnection {
         events: Vec<world::WorldEvent>,
         out: &mut Vec<Vec<u8>>,
     ) -> bool {
+        let before = (self.current_map_index, self.current_x, self.current_y);
         let mut map_changed = false;
         let mut ground_changed=false;
 
@@ -410,11 +411,6 @@ impl LoginConnection {
                         if let Ok(raw) = pkt.encode() {
                             out.push(Self::encode_raw(raw));
                         }
-
-                        // Also broadcast updated party member locations so the
-                        // big map view stays in sync with movement, mirroring
-                        // C# HumanObject.GetPlayerLocation.
-                        self.broadcast_group_locations_for_self(out);
                     }
                 }
                 world::WorldEvent::UserDash {
@@ -516,7 +512,6 @@ impl LoginConnection {
                     if let Ok(raw)=(SPushed{location_x:x,location_y:y,direction}).encode(){
                         out.push(Self::encode_raw(raw));
                     }
-                    self.broadcast_group_locations_for_self(out);
                 }
                 world::WorldEvent::InTrapRock { session_id, trapped } => {
                     if session_id != self.session_id {
@@ -569,12 +564,6 @@ impl LoginConnection {
                                 out.push(Self::encode_raw(raw));
                             }
                         }
-
-                        // After changing maps, refresh party member map names
-                        // and locations for all members, mirroring C#
-                        // GroupMemberMapNameChanged + GetPlayerLocation.
-                        self.broadcast_group_maps_for_self(out);
-                        self.broadcast_group_locations_for_self(out);
 
                         // Emit decorative SafeZone border spells (TrapHexagon)
                         // only when changing to a different map. This avoids
@@ -1461,6 +1450,7 @@ impl LoginConnection {
                         out.push(Self::encode_raw(raw));
                     }
                 }
+                world::WorldEvent::PartyChanged(change) => self.party_changed(change, out),
                 world::WorldEvent::PartySystemMessage { session_id, message } => {
                     if session_id == self.session_id {
                         self.send_system_chat(&message, out);
@@ -1502,6 +1492,9 @@ impl LoginConnection {
         if ground_changed{
             let ground=self.world.lock().unwrap().ground_in_view(self.session_id,Self::DATA_RANGE as u32);
             self.sync_ground(ground,out);
+        }
+        if before != (self.current_map_index, self.current_x, self.current_y) {
+            self.broadcast_group_position(before.0 != self.current_map_index, out);
         }
         map_changed
     }

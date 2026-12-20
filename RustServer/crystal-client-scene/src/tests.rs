@@ -432,3 +432,110 @@ fn dropping_currency_confirms_the_actual_amount_again_after_an_edit() {
     assert_eq!(front.value(Field::Amount), "");
     assert_eq!(play.user.unwrap().gold, 500);
 }
+
+#[test]
+fn full_party_panel_and_map_markers_ignore_stale_locations_without_rebuilding_on_steps() {
+    use crate::game::hud::MapMarker;
+    use crate::layout::Dynamic;
+    use crystal_client_net::play::Action;
+    use crystal_game_model::Position;
+    use crystal_shared_proto::{login::ServerPacketId as Id, user::group::*};
+    let mut app = app();
+    login_role(&mut app);
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.phase = Phase::Playing;
+    let play = &mut link.session.play;
+    play.user = Some(hero());
+    play.map.file = "0".to_string();
+    play.motion.pos = Position { x: 1, y: 1 };
+    let location = |x: i32| {
+        SSendMemberLocation {
+            member_name: "紫霞道友".into(),
+            member_location_x: x,
+            member_location_y: 3,
+        }
+        .encode()
+        .unwrap()
+        .payload
+    };
+    for i in 0..15 {
+        let name = match i {
+            0 => "比奇城".to_string(),
+            14 => "紫霞道友".into(),
+            _ => format!("队友{i}"),
+        };
+        let payload = SAddMember { name }.encode().unwrap().payload;
+        play.apply(Id::AddMember, &payload, 0).unwrap();
+    }
+    let area = |s: &str| {
+        SGroupMembersMap {
+            player_name: "紫霞道友".into(),
+            player_map: s.into(),
+        }
+        .encode()
+        .unwrap()
+        .payload
+    };
+    play.apply(Id::GroupMembersMap, &area("比奇省"), 0).unwrap();
+    play.apply(Id::SendMemberLocation, &location(2), 0).unwrap();
+    app.update();
+    app.update();
+    click(&mut app, Click::Panel(Panel::Social));
+    let world = app.world_mut();
+    let popup: Vec<_> = world
+        .query::<(Entity, &Section)>()
+        .iter(world)
+        .filter_map(|(entity, s)| (*s == Section::Popup).then_some(entity))
+        .collect();
+    let rows = world
+        .query::<&Dynamic>()
+        .iter(world)
+        .filter(|d| matches!(d, Dynamic::GroupLocation(_)))
+        .count();
+    assert_eq!(rows, 15);
+    let buttons = world
+        .query::<&Click>()
+        .iter(world)
+        .filter(|cmd| matches!(cmd, Click::Play(Action::Kick(_))))
+        .count();
+    assert_eq!(buttons, 14);
+    let marker_positions = |world: &mut World| {
+        let mut markers = world.query::<&MapMarker>();
+        let play = &world.resource::<Link>().session.play;
+        markers
+            .iter(world)
+            .filter_map(|marker| marker.position(play))
+            .collect::<Vec<_>>()
+    };
+    let shown = marker_positions(world);
+    assert_eq!(shown.len(), 2);
+    assert!(shown.contains(&Position { x: 2, y: 3 }));
+    world
+        .resource_mut::<Link>()
+        .session
+        .play
+        .apply(Id::SendMemberLocation, &location(4), 100)
+        .unwrap();
+    app.update();
+    let world = app.world_mut();
+    assert!(marker_positions(world).contains(&Position { x: 4, y: 3 }));
+    assert!(popup
+        .iter()
+        .all(|&entity| world.get_entity(entity).is_some()));
+    let mut link = world.resource_mut::<Link>();
+    let play = &mut link.session.play;
+    play.apply(Id::GroupMembersMap, &area("盟重省"), 101)
+        .unwrap();
+    assert!(play.social.locations["紫霞道友"].position.is_none());
+    play.apply(Id::SendMemberLocation, &location(5), 103)
+        .unwrap();
+    assert_eq!(marker_positions(world), [Position { x: 1, y: 1 }]);
+    let mut link = world.resource_mut::<Link>();
+    let play = &mut link.session.play;
+    play.apply(Id::DeleteGroup, &[], 104).unwrap();
+    play.apply(Id::GroupMembersMap, &area("比奇省"), 105)
+        .unwrap();
+    play.apply(Id::SendMemberLocation, &location(6), 106)
+        .unwrap();
+    assert!(play.social.locations.is_empty());
+}

@@ -1,7 +1,7 @@
 //! PlayerObject.WinExp。队伍计数与任务共用同图、存活、可视范围内的成员。
 use crate::{
     stats::Stat,
-    world::{configs::setup_config, SessionId, World, WorldEvent, WorldProvider},
+    world::{SessionId, World, WorldEvent, WorldProvider},
 };
 
 fn reduced(amount: u32, level: u16, target: u16) -> u32 {
@@ -25,20 +25,18 @@ impl<P: WorldProvider> World<P> {
             return Vec::new();
         };
         let mut members = vec![sid];
-        if let Some(id) = me.party_id {
-            members.extend(
-                self.players
-                    .values()
-                    .filter(|p| {
-                        p.session_id != sid
-                            && !p.dead
-                            && p.party_id == Some(id)
+        if let Some(party) = self.party_for(sid) {
+            // 仅检查当前队伍的至多 15 个席位。保留本人优先和其余成员按会话号排序的任务分配顺序。
+            members.extend(party.members.iter().copied().filter(|&id| {
+                id != sid
+                    && self.players.get(&id).is_some_and(|p| {
+                        !p.dead
+                            && p.party_id == Some(party.id)
                             && p.map_index == me.map_index
                             && p.x.abs_diff(me.x) <= 16
                             && p.y.abs_diff(me.y) <= 16
                     })
-                    .map(|p| p.session_id),
-            );
+            }));
             members[1..].sort_unstable();
         }
         members
@@ -60,7 +58,7 @@ impl<P: WorldProvider> World<P> {
         let Some(info) = self.provider.get_monster_info(index) else {
             return;
         };
-        let config = setup_config();
+        let config = &self.setup;
         let amount = if config.optional.exp_mob_level_difference {
             reduced(amount, me.level, info.level)
         } else {

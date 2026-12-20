@@ -7,15 +7,35 @@ use crate::{
 };
 use bevy::prelude::*;
 use crystal_client_asset::classic::{Library, Picture, PictureCache};
-use crystal_client_net::play::Action;
-use crystal_game_model::stats::Stat;
+use crystal_client_net::play::{Action, Play};
+use crystal_game_model::{classic::MAX_GROUP_SIZE, stats::Stat, Position};
 
 #[derive(Component)]
 pub(crate) enum HudImage {
     Belt(usize),
     Map,
-    Marker,
     Meter(Dynamic),
+}
+
+/// 红点为自己，绿色标记按队伍顺序复用，切换场景时随 HUD 一并销毁。
+#[derive(Component)]
+pub(crate) struct MapMarker(Option<usize>);
+
+impl MapMarker {
+    pub(crate) fn position(&self, play: &Play) -> Option<Position> {
+        let Some(i) = self.0 else {
+            return Some(play.motion.pos);
+        };
+        let name = play.social.group.get(i)?;
+        if play.user.as_ref()?.name == *name {
+            return None;
+        }
+        let data = play.social.locations.get(name)?;
+        if data.map.is_empty() || data.map != play.map.display_name() {
+            return None;
+        }
+        data.position
+    }
 }
 
 const BAR_WIDTH: f32 = 178.;
@@ -43,11 +63,18 @@ pub(crate) fn draw(ui: &mut Ui) {
         .entity(map)
         .remove::<Artwork>()
         .insert(HudImage::Map);
+    ui.z = 1;
+    for i in 0..MAX_GROUP_SIZE {
+        let dot = ui.rect(0., 0., 5., 5., Color::srgb(0.1, 1., 0.57));
+        ui.commands
+            .entity(dot)
+            .insert((MapMarker(Some(i)), Visibility::Hidden));
+    }
     ui.z = 2;
     let point = ui.rect(0., 0., 5., 5., Color::srgb(1., 0.18, 0.08));
     ui.commands
         .entity(point)
-        .insert((HudImage::Marker, Visibility::Hidden));
+        .insert((MapMarker(None), Visibility::Hidden));
     for (i, (title, panel)) in [
         ("背包 B", Panel::Inventory),
         ("人物 C", Panel::Character),
@@ -124,11 +151,14 @@ pub(crate) fn update(
         Without<Dynamic>,
     >,
     mut labels: Query<(&Dynamic, &mut Style)>,
+    mut markers: Query<
+        (&MapMarker, &mut Visibility, &mut Style),
+        (Without<HudImage>, Without<Dynamic>),
+    >,
 ) {
     let play = &link.session.play;
     let mini = front.show_map && play.map.mini_map != 0 && view.terrain.is_some();
     let mut can_show = false;
-    let mut marker = None;
     for (component, mut vis, image, style) in &mut icons {
         let request = match *component {
             HudImage::Belt(n) => play
@@ -153,10 +183,6 @@ pub(crate) fn update(
                     let mut style = style;
                     style.width = width;
                 }
-                continue;
-            }
-            HudImage::Marker => {
-                marker = Some((vis, style));
                 continue;
             }
         };
@@ -184,8 +210,17 @@ pub(crate) fn update(
             *vis = show;
         }
     }
-    if let Some((mut vis, mut style)) = marker {
-        let show = if can_show {
+    let terrain = view.terrain.as_ref().filter(|_| can_show);
+    for (marker, mut vis, mut style) in &mut markers {
+        let shown = terrain.and_then(|map| {
+            let p = marker.position(play)?;
+            (p.x >= 0
+                && p.y >= 0
+                && (p.x as usize) < map.width() as usize
+                && (p.y as usize) < map.height() as usize)
+                .then_some((map, p))
+        });
+        let show = if shown.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -193,10 +228,9 @@ pub(crate) fn update(
         if *vis != show {
             *vis = show;
         }
-        if let Some(map) = view.terrain.as_ref().filter(|_| can_show) {
-            let p = play.motion.pos;
-            let x = Val::Px(853. + 159. * (p.x as f32 / map.width() as f32).clamp(0., 1.));
-            let y = Val::Px(7. + 106. * (p.y as f32 / map.height() as f32).clamp(0., 1.));
+        if let Some((map, p)) = shown {
+            let x = Val::Px(853. + 159. * p.x as f32 / map.width() as f32);
+            let y = Val::Px(7. + 106. * p.y as f32 / map.height() as f32);
             if style.left != x || style.top != y {
                 style.left = x;
                 style.top = y;

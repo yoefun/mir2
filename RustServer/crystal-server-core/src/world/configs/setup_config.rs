@@ -92,6 +92,7 @@ pub struct DatabaseConfig {
 #[derive(Clone, Debug)]
 pub struct GameConfig {
     pub exp_rate: f32,
+    pub group_invite_delay_ms: i64,
     pub item_timeout: i32,
     pub player_died_item_timeout: i32,
     pub pet_save: bool,
@@ -192,6 +193,7 @@ impl Default for SetupConfig {
             },
             game: GameConfig {
                 exp_rate: 1.0,
+                group_invite_delay_ms: 2000,
                 item_timeout: 30,
                 player_died_item_timeout: 120,
                 pet_save: false,
@@ -260,6 +262,15 @@ pub fn setup_config() -> &'static SetupConfig {
     &SETUP_CONFIG
 }
 
+pub(crate) fn setup_for_maps(map_dir: &Path) -> SetupConfig {
+    map_dir
+        .parent()
+        .map(|p| p.join("Configs/Setup.ini"))
+        .filter(|p| p.is_file())
+        .map(|p| load_setup_config(&p))
+        .unwrap_or_else(|| setup_config().clone())
+}
+
 pub(crate) fn load_setup_config(path: &Path) -> SetupConfig {
     let mut cfg = SetupConfig::default();
 
@@ -310,6 +321,10 @@ pub(crate) fn load_setup_config(path: &Path) -> SetupConfig {
             },
             Some("Game") => match key {
                 "ExpRate" => cfg.game.exp_rate = parse_f32(value, cfg.game.exp_rate),
+                "GroupInviteDelay" => {
+                    cfg.game.group_invite_delay_ms =
+                        parse_i64(value, cfg.game.group_invite_delay_ms).max(0);
+                }
                 "ItemTimeOut" => cfg.game.item_timeout = parse_i32(value, cfg.game.item_timeout),
                 "PlayerDiedItemTimeOut" => {
                     cfg.game.player_died_item_timeout =

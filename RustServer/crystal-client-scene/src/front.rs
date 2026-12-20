@@ -245,7 +245,7 @@ pub(crate) fn text_input(
         if allow_ime {
             let pos = match focus {
                 Some(Field::Chat) => Vec2::new(235., 728.),
-                Some(Field::Contact) => Vec2::new(676., 215.),
+                Some(Field::Contact) => Vec2::new(232., 127.),
                 Some(Field::Guild | Field::Bulletin) => Vec2::new(423., 478.),
                 _ => Vec2::new(625., 320.),
             };

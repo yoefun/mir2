@@ -6,7 +6,7 @@ use super::Job;
 use crate::ranking::{RankCharacterInfo, RankingTables, RankType};
 use crate::stats::{Stat, Stats};
 use crate::world::{BuffProperty, BuffStackType, BuffType, Spell};
-use crate::world::party::{Party, PartyManager, MAX_GROUP_SIZE};
+use crate::world::party::{Departure, PartyChange, PartyManager};
 use crate::guild::{GuildInfo, GuildManager, GuildStorageItem};
 use crate::world::configs::{
     guild_max_experience_for_level,
@@ -558,6 +558,7 @@ pub enum WorldEvent {
         paused: bool,
     },
     GuildWarEnded { first: String, second: String },
+    PartyChanged(PartyChange),
     /// A free-form system message destined for a specific player session,
     /// typically used for errors or feedback from world-side social logic
     /// such as the party system.
@@ -612,6 +613,7 @@ pub enum WorldEvent {
 pub struct World<P: WorldProvider> {
     pub(crate) provider: P,
     pub(crate) config: WorldConfig,
+    pub(super) setup: std::sync::Arc<super::configs::SetupConfig>,
     pub(crate) time_ms: i64,
     pub(crate) players: HashMap<SessionId, PlayerState>,
     pub(crate) maps: Arc<std::sync::Mutex<HashMap<i32, Arc<map::Map>>>>,
@@ -664,6 +666,7 @@ pub struct World<P: WorldProvider> {
 
 impl<P: WorldProvider> World<P> {
     pub fn new(provider: P, config: WorldConfig) -> Self {
+        let setup = super::configs::setup_for_maps(&config.map_path);
         let spawn_multiplier = config.spawn_multiplier;
         let respawn_base_spawn_rate_minutes = config.respawn_base_spawn_rate_minutes;
         let drop_rate = config.drop_rate;
@@ -685,7 +688,8 @@ impl<P: WorldProvider> World<P> {
             sabuk,
             started_at_ms:chrono::Utc::now().timestamp_millis(),
             refine_config,
-            loot_config: LootConfig::load(&config.map_path),
+            loot_config: LootConfig::from_setup(&setup),
+            setup: std::sync::Arc::new(setup),
             mining: super::mining::Mining::new(mines),
             npc_index,
             provider,
@@ -3127,58 +3131,11 @@ impl<P: WorldProvider> World<P> {
         }
     }
 
-    pub fn leave_party(&mut self, session_id: SessionId) {
-        let party_id = match self
-            .players
-            .get(&session_id)
-            .and_then(|p| p.party_id)
-        {
-            Some(pid) => pid,
-            None => return,
-        };
-
-        let members_snapshot = match self.parties.parties.get(&party_id) {
-            Some(p) => p.members.clone(),
-            None => return,
-        };
-
-        let mut disband = false;
-        if let Some(party) = self.parties.parties.get_mut(&party_id) {
-            party.members.retain(|&sid| sid != session_id);
-            if party.members.is_empty() {
-                disband = true;
-            } else if party.leader == session_id {
-                if let Some(&new_leader) = party.members.first() {
-                    party.leader = new_leader;
-                }
-            }
-        } else {
-            return;
-        }
-
-        if let Some(p) = self.players.get_mut(&session_id) {
-            if p.party_id == Some(party_id) {
-                p.party_id = None;
-            }
-        }
-
-        if disband {
-            for sid in members_snapshot {
-                if let Some(p) = self.players.get_mut(&sid) {
-                    if p.party_id == Some(party_id) {
-                        p.party_id = None;
-                    }
-                }
-            }
-            self.parties.parties.remove(&party_id);
-        }
-    }
-
     /// Remove a player from the world and occupancy tracking. This is used
     /// when a connection fully disconnects so that offline characters no
     /// longer block movement. Any pets owned by this session are also
     /// despawned so they do not linger without an owner.
-    pub fn remove_player_from_world(&mut self, session_id: SessionId) {
+    pub fn remove_player_from_world(&mut self, session_id: SessionId) -> Option<Departure> {
         self.buyback.retain(|(sid,_,_),_|*sid!=session_id);
         // 返回角色列表后同一连接可立即切换角色，延时事件不能继承给新角色。
         self.forget_poison_owner(session_id);
@@ -3199,13 +3156,14 @@ impl<P: WorldProvider> World<P> {
         // PlayerObject/HeroObject 的语义一致。
         self.clear_player_buffs_on_exit(session_id);
 
-        self.leave_party(session_id);
+        let departure = self.leave_party(session_id);
         // Update in-memory ranking tables now that this player is leaving.
         self.remove_ranking_for_session(session_id);
 
         if let Some(p) = self.players.remove(&session_id) {
             self.remove_player_from_occupancy(session_id, p.map_index, p.x, p.y);
         }
+        departure
     }
 
     pub fn set_player_in_trap_rock(
@@ -3325,398 +3283,19 @@ impl<P: WorldProvider> World<P> {
                 }
             }
             WorldCommand::SetAllowGroup { session_id, allow } => {
-                let mut should_leave = false;
-                if let Some(p) = self.players.get_mut(&session_id) {
-                    if p.allow_group != allow {
-                        p.allow_group = allow;
-                        if !allow && p.party_id.is_some() {
-                            should_leave = true;
-                        }
-                    }
-                }
-                if should_leave {
-                    self.leave_party(session_id);
-                }
+                self.switch_group(session_id, allow, &mut events);
             }
             WorldCommand::SpellToggle { session_id, spell_id, can_use_state } => {
                 self.toggle_melee(session_id, spell_id, can_use_state, &mut events);
             }
-            WorldCommand::InviteToParty {
-                session_id,
-                target_name,
-            } => {
-                // Look up the inviter first so we can apply leadership and
-                // cooldown checks.
-                let inviter = match self.players.get(&session_id) {
-                    Some(p) => p,
-                    None => return events,
-                };
-
-                // If already in a party, only the leader may invite.
-                if let Some(pid) = inviter.party_id {
-                    if let Some(party) = self.parties.parties.get(&pid) {
-                        if party.leader != session_id {
-                            events.push(WorldEvent::PartySystemMessage {
-                                session_id,
-                                message:
-                                    "你不是队长，不能邀请其他玩家加入队伍。".to_string(),
-                            });
-                            return events;
-                        }
-
-                        if party.members.len() >= MAX_GROUP_SIZE {
-                            events.push(WorldEvent::PartySystemMessage {
-                                session_id,
-                                message: "你的队伍人数已经达到上限。".to_string(),
-                            });
-                            return events;
-                        }
-                    }
-                }
-
-                // Simple cooldown: mirror C# NextGroupInviteTime 行为，静默丢弃过
-                // 于频繁的邀请，不发送任何提示。
-                if inviter.next_group_invite_time_ms > self.time_ms {
-                    return events;
-                }
-
-                // 禁止给自己发邀请。
-                if inviter.name.eq_ignore_ascii_case(&target_name) {
-                    events.push(WorldEvent::PartySystemMessage {
-                        session_id,
-                        message: "你不能把自己加入队伍。".to_string(),
-                    });
-                    return events;
-                }
-
-                // 从名字解析目标玩家。
-                let target_session_id = match self.find_session_by_name(&target_name) {
-                    Some(sid) => sid,
-                    None => {
-                        events.push(WorldEvent::PartySystemMessage {
-                            session_id,
-                            message: format!("未找到玩家 {}。", target_name),
-                        });
-                        return events;
-                    }
-                };
-
-                // 只读检查目标玩家状态，决定是否可以发送邀请。
-                let target_name_canonical;
-                {
-                    let target = match self.players.get(&target_session_id) {
-                        Some(p) => p,
-                        None => {
-                            events.push(WorldEvent::PartySystemMessage {
-                                session_id,
-                                message: format!("未找到玩家 {}。", target_name),
-                            });
-                            return events;
-                        }
-                    };
-
-                    target_name_canonical = target.name.clone();
-
-                    if !target.allow_group {
-                        events.push(WorldEvent::PartySystemMessage {
-                            session_id,
-                            message: format!(
-                                "{} 未开启允许组队。",
-                                target_name_canonical
-                            ),
-                        });
-                        return events;
-                    }
-
-                    if target.party_id.is_some() {
-                        events.push(WorldEvent::PartySystemMessage {
-                            session_id,
-                            message: format!(
-                                "{} 已经在其他队伍中了。",
-                                target_name_canonical
-                            ),
-                        });
-                        return events;
-                    }
-
-                    if target.pending_group_invite_from.is_some() {
-                        events.push(WorldEvent::PartySystemMessage {
-                            session_id,
-                            message: format!(
-                                "{} 已经在处理另一位玩家的组队邀请。",
-                                target_name_canonical
-                            ),
-                        });
-                        return events;
-                    }
-                }
-
-                // 所有检查通过，记录这次待处理的组队邀请并设置冷却。
-                if let Some(target) = self.players.get_mut(&target_session_id) {
-                    target.pending_group_invite_from = Some(session_id);
-                }
-
-                if let Some(inviter) = self.players.get_mut(&session_id) {
-                    let cooldown_ms: i64 = 10_000;
-                    inviter.next_group_invite_time_ms =
-                        self.time_ms.saturating_add(cooldown_ms);
-                }
+            WorldCommand::InviteToParty { session_id, target_name } => {
+                self.invite_to_party(session_id, &target_name, &mut events);
             }
-            WorldCommand::KickFromParty {
-                session_id,
-                target_name,
-            } => {
-                let kicker = match self.players.get(&session_id) {
-                    Some(p) => p,
-                    None => return events,
-                };
-
-                let party_id = match kicker.party_id {
-                    Some(pid) => pid,
-                    None => {
-                        events.push(WorldEvent::PartySystemMessage {
-                            session_id,
-                            message: "你当前不在任何队伍中。".to_string(),
-                        });
-                        return events;
-                    }
-                };
-
-                let party = match self.parties.parties.get(&party_id) {
-                    Some(p) => p,
-                    None => {
-                        events.push(WorldEvent::PartySystemMessage {
-                            session_id,
-                            message: "你当前不在任何队伍中。".to_string(),
-                        });
-                        return events;
-                    }
-                };
-
-                if party.leader != session_id {
-                    events.push(WorldEvent::PartySystemMessage {
-                        session_id,
-                        message:
-                            "你不是队长，不能将成员移出队伍。".to_string(),
-                    });
-                    return events;
-                }
-
-                let target_session_id = match self.find_session_by_name(&target_name) {
-                    Some(sid) => sid,
-                    None => {
-                        events.push(WorldEvent::PartySystemMessage {
-                            session_id,
-                            message: format!(
-                                "玩家 {} 不在你的队伍中。",
-                                target_name
-                            ),
-                        });
-                        return events;
-                    }
-                };
-
-                if !party.members.contains(&target_session_id) {
-                    events.push(WorldEvent::PartySystemMessage {
-                        session_id,
-                        message: format!(
-                            "玩家 {} 不在你的队伍中。",
-                            target_name
-                        ),
-                    });
-                    return events;
-                }
-
-                self.leave_party(target_session_id);
+            WorldCommand::KickFromParty { session_id, target_name } => {
+                self.kick_from_party(session_id, &target_name, &mut events);
             }
             WorldCommand::RespondPartyInvite { session_id, accept } => {
-                let (inviter_session_id, invitee_party_id, inviter_party_id, inviter_name, invitee_name, inviter_allow_group) =
-                    {
-                        let invitee = match self.players.get(&session_id) {
-                            Some(p) => p,
-                            None => return events,
-                        };
-
-                        let inviter_session_id = match invitee.pending_group_invite_from {
-                            Some(sid) => sid,
-                            None => {
-                                events.push(WorldEvent::PartySystemMessage {
-                                    session_id,
-                                    message:
-                                        "你当前没有收到任何组队邀请。".to_string(),
-                                });
-                                return events;
-                            }
-                        };
-
-                        let inviter = match self.players.get(&inviter_session_id) {
-                            Some(p) => p,
-                            None => {
-                                events.push(WorldEvent::PartySystemMessage {
-                                    session_id,
-                                    message: "组队发起者已下线。".to_string(),
-                                });
-                                if let Some(invitee_mut) =
-                                    self.players.get_mut(&session_id)
-                                {
-                                    if invitee_mut.pending_group_invite_from
-                                        == Some(inviter_session_id)
-                                    {
-                                        invitee_mut.pending_group_invite_from = None;
-                                    }
-                                }
-                                return events;
-                            }
-                        };
-
-                        (
-                            inviter_session_id,
-                            invitee.party_id,
-                            inviter.party_id,
-                            inviter.name.clone(),
-                            invitee.name.clone(),
-                            inviter.allow_group,
-                        )
-                    };
-
-                if !accept {
-                    // 通知发起人：对方拒绝了组队邀请。
-                    events.push(WorldEvent::PartySystemMessage {
-                        session_id: inviter_session_id,
-                        message: format!(
-                            "{} 拒绝了你的组队邀请。",
-                            invitee_name
-                        ),
-                    });
-
-                    if let Some(invitee) = self.players.get_mut(&session_id) {
-                        if invitee.pending_group_invite_from
-                            == Some(inviter_session_id)
-                        {
-                            invitee.pending_group_invite_from = None;
-                        }
-                    }
-                    return events;
-                }
-
-                // 接受前的各种合法性检查，尽量贴近 C# 行为。
-                if let Some(pid) = invitee_party_id {
-                    if let Some(party) = self.parties.parties.get(&pid) {
-                        if party.members.contains(&session_id) {
-                            if let Some(invitee) =
-                                self.players.get_mut(&session_id)
-                            {
-                                invitee.pending_group_invite_from = None;
-                            }
-                            events.push(WorldEvent::PartySystemMessage {
-                                session_id,
-                                message: format!(
-                                    "你已经在队伍中，无法加入 {} 的队伍。",
-                                    inviter_name
-                                ),
-                            });
-                            return events;
-                        }
-                    }
-                }
-
-                if let Some(pid) = inviter_party_id {
-                    if let Some(party) = self.parties.parties.get(&pid) {
-                        if party.leader != inviter_session_id {
-                            if let Some(invitee) =
-                                self.players.get_mut(&session_id)
-                            {
-                                if invitee.pending_group_invite_from
-                                    == Some(inviter_session_id)
-                                {
-                                    invitee.pending_group_invite_from = None;
-                                }
-                            }
-                            events.push(WorldEvent::PartySystemMessage {
-                                session_id,
-                                message: format!(
-                                    "{} 已经不是该队伍的队长了。",
-                                    inviter_name
-                                ),
-                            });
-                            return events;
-                        }
-
-                        if party.members.len() >= MAX_GROUP_SIZE {
-                            if let Some(invitee) =
-                                self.players.get_mut(&session_id)
-                            {
-                                if invitee.pending_group_invite_from
-                                    == Some(inviter_session_id)
-                                {
-                                    invitee.pending_group_invite_from = None;
-                                }
-                            }
-                            events.push(WorldEvent::PartySystemMessage {
-                                session_id,
-                                message: format!(
-                                    "{} 的队伍人数已经达到上限。",
-                                    inviter_name
-                                ),
-                            });
-                            return events;
-                        }
-                    }
-                }
-
-                if !inviter_allow_group {
-                    if let Some(invitee) = self.players.get_mut(&session_id) {
-                        if invitee.pending_group_invite_from
-                            == Some(inviter_session_id)
-                        {
-                            invitee.pending_group_invite_from = None;
-                        }
-                    }
-                    events.push(WorldEvent::PartySystemMessage {
-                        session_id,
-                        message: format!(
-                            "{} 当前未开启允许组队。",
-                            inviter_name
-                        ),
-                    });
-                    return events;
-                }
-
-                // 通过所有检查后，按原有逻辑创建或加入队伍。
-                let party_id = if let Some(pid) = inviter_party_id {
-                    if let Some(party) = self.parties.parties.get_mut(&pid) {
-                        if !party.members.contains(&session_id) {
-                            party.members.push(session_id);
-                        }
-                    }
-                    pid
-                } else {
-                    let pid = self.parties.next_id;
-                    self.parties.next_id = self.parties.next_id.saturating_add(1);
-                    self.parties.parties.insert(
-                        pid,
-                        Party {
-                            id: pid,
-                            leader: inviter_session_id,
-                            members: vec![inviter_session_id, session_id],
-                        },
-                    );
-                    if let Some(inviter) = self.players.get_mut(&inviter_session_id) {
-                        inviter.party_id = Some(pid);
-                    }
-                    pid
-                };
-
-                if let Some(invitee) = self.players.get_mut(&session_id) {
-                    if invitee.pending_group_invite_from == Some(inviter_session_id) {
-                        invitee.pending_group_invite_from = None;
-                    }
-                    invitee.party_id = Some(party_id);
-                }
-
-                if let Some(inviter) = self.players.get_mut(&inviter_session_id) {
-                    inviter.party_id = Some(party_id);
-                }
+                self.respond_to_party(session_id, accept, &mut events);
             }
         }
 

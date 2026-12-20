@@ -7,11 +7,7 @@ use super::{
 use bevy::{prelude::*, ui::FocusPolicy};
 use crystal_client_asset::classic::{Library, Picture, PictureCache, TitleAtlas};
 use crystal_client_net::play::{Play, Pose};
-use crystal_game_model::{
-    classic::CLASS_NAMES,
-    locale::{display, Kind},
-    stats::Stat,
-};
+use crystal_game_model::{classic::CLASS_NAMES, stats::Stat};
 
 pub const GOLD: Color = Color::srgb(1., 0.83, 0.48);
 pub const INK: Color = Color::srgb(0.115, 0.086, 0.066);
@@ -81,6 +77,7 @@ pub(crate) enum Dynamic {
     Skill(u8),
     Key(usize),
     Location,
+    GroupLocation(usize),
     Tip,
     Buffs,
     Ailments,
@@ -551,9 +548,22 @@ fn hud(what: Dynamic, play: &Play, link: &Link, front: &Front) -> String {
             p.level,
             CLASS_NAMES[p.class as usize]
         ),
-        Dynamic::Map => crystal_game_model::classic::map_title(&play.map.file)
-            .unwrap_or_else(|| display(Kind::Map, play.map.index, &play.map.title))
-            .to_string(),
+        Dynamic::Map => play.map.display_name().to_owned(),
+        Dynamic::GroupLocation(row) => {
+            let Some(entry) = play
+                .social
+                .group
+                .get(row)
+                .and_then(|name| play.social.locations.get(name))
+            else {
+                return String::new();
+            };
+            let area = brief(&entry.map, 8);
+            match entry.position {
+                Some(p) => format!("{area}   ({}, {})", p.x, p.y),
+                None => area,
+            }
+        }
         Dynamic::Location => format!(
             "{}，{}    {} ms",
             play.motion.pos.x,

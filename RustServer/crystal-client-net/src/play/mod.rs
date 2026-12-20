@@ -7,8 +7,8 @@ pub use guild::{GuildAction, GuildPrompt};
 mod items;
 mod stack;
 pub use crystal_shared_proto::item::ItemGrid;
-mod objects;
 mod monsters;
+mod objects;
 mod quests;
 mod social;
 mod status;
@@ -17,7 +17,7 @@ use crystal_game_model::{classic, movement::MOVE_DELAY_MS, Position};
 use crystal_shared_proto::{login::ServerPacketId as Id, magic::*, map::*, user::*};
 pub use items::{Bag, Merchant, Offer, Service};
 pub use quests::Quest;
-pub use social::{Invitation, Social};
+pub use social::{Invitation, MemberLocation, Social};
 pub use status::{Buff, Condition};
 use std::{
     collections::{HashMap, VecDeque},
@@ -152,6 +152,14 @@ pub struct MapState {
     pub title: String,
     pub mini_map: u16,
     pub music: u16,
+}
+
+impl MapState {
+    pub fn display_name(&self) -> &str {
+        use crystal_game_model::locale::{display, Kind};
+        classic::map_title(&self.file)
+            .unwrap_or_else(|| display(Kind::Map, self.index, &self.title))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -445,6 +453,10 @@ impl Play {
             _ if self.apply_status(id, b, now)? => (),
             _ if self.apply_object(id, b, now)? => return Ok(()),
             _ if self.apply_items(id, b)? => (),
+            // 队员移动仅更新坐标和小地图，不触发弹窗的销毁和重建。
+            Id::GroupMembersMap | Id::SendMemberLocation => {
+                return self.apply_member_position(id, b)
+            }
             _ if self.apply_social(id, b)? => (),
             _ if self.apply_guild(id, b)? => (),
             _ if self.apply_quests(id, b)? => (),

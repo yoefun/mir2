@@ -616,6 +616,7 @@ impl Batch {
             | ReincarnationRequested { .. }
             | ReincarnationCancelled { .. }
             | QuestShared { .. }
+            | PartyChanged(_)
             | PlayerGainedCredit { .. } => {}
         }
     }

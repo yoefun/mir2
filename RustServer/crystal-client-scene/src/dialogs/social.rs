@@ -76,16 +76,19 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
         );
         ui.button(289., 507., 180., 35., "取消交易", Click::Close);
     } else {
-        heading(ui, 303., 66., 530., 519., "队伍与好友");
-        ui.text(327., 136., 76., 15., MUTED, "角色名");
-        ui.input(393., 130., 242., Field::Contact);
-        ui.picture_button(133, 650., 130., 72., 30., Click::Invite);
-        ui.button(731., 130., 79., 30., "加好友", Click::AddFriend);
+        let me = play.user.as_ref().map_or("", |user| user.name.as_str());
+        let leader = social.group.first().is_some_and(|name| name == me);
+        let limit = crystal_game_model::classic::MAX_GROUP_SIZE;
+        heading(ui, 142., 32., 740., 552., "队伍与好友");
+        ui.text(164., 102., 68., 15., MUTED, "角色名");
+        ui.input(224., 96., 236., Field::Contact);
+        ui.picture_button(133, 473., 96., 76., 31., Click::Invite);
+        ui.button(560., 96., 80., 31., "加好友", Click::AddFriend);
         ui.select(
-            328.,
-            179.,
-            167.,
-            30.,
+            661.,
+            96.,
+            196.,
+            31.,
             if social.allow_group {
                 "允许组队"
             } else {
@@ -94,36 +97,79 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
             Click::Play(Action::SwitchGroup),
             social.allow_group,
         );
-        ui.picture_button(396, 510., 179., 78., 30., Click::Play(Action::Trade));
-        ui.text(601., 185., 209., 13., MUTED, "交易时需面对面站立");
-        ui.title(5, 328., 240., 1.15);
-        ui.title(6, 578., 240., 1.15);
-        for (i, name) in social.group.iter().take(10).enumerate() {
-            let y = 274. + 27. * i as f32;
-            ui.text(328., y + 3., 150., 14., PAPER, brief(name, 10));
-            ui.button(
-                486.,
-                y,
-                64.,
-                24.,
-                "移出",
-                Click::Play(Action::Kick(name.clone())),
+        ui.title(5, 163., 155., 1.15);
+        ui.text(
+            235.,
+            156.,
+            80.,
+            14.,
+            GOLD,
+            format!("{} / {limit}", social.group.len()),
+        );
+        ui.text(326., 156., 248., 14., MUTED, "地图与坐标");
+        ui.title(6, 633., 155., 1.15);
+        ui.rect(163., 184., 694., 1., BRONZE);
+        ui.rect(611., 149., 1., 407., BRONZE);
+        for (i, name) in social.group.iter().take(limit).enumerate() {
+            let y = 192. + 22. * i as f32;
+            if i == 0 {
+                ui.text(166., y + 2., 36., 13., GOLD, "队长");
+            }
+            ui.text(
+                205.,
+                y + 1.,
+                118.,
+                14.,
+                if name == me { JADE } else { PAPER },
+                brief(name, 8),
+            );
+            ui.bound(326., y + 1., 205., 14., MUTED, Dynamic::GroupLocation(i));
+            if leader && name != me {
+                ui.picture_button(
+                    136,
+                    538.,
+                    y,
+                    60.,
+                    20.,
+                    Click::Play(Action::Kick(name.clone())),
+                );
+            } else if name == me {
+                ui.button(538., y, 60., 20., "离队", Click::Play(Action::SwitchGroup));
+            }
+        }
+        if social.group.is_empty() {
+            ui.text(
+                166.,
+                204.,
+                430.,
+                15.,
+                MUTED,
+                "输入角色名邀请队友。好友列表中的绿色名字表示在线。",
             );
         }
+        ui.picture_button(396, 164., 536., 68., 27., Click::Play(Action::Trade));
+        ui.text(
+            247.,
+            540.,
+            345.,
+            14.,
+            MUTED,
+            "交易时需面对面站立。离队会关闭组队邀请。",
+        );
         let total = social.friends.len().div_ceil(8);
         let page = front.page.min(total.saturating_sub(1));
         for (i, friend) in social.friends.iter().enumerate().skip(page * 8).take(8) {
-            let y = 274. + 30. * (i % 8) as f32;
+            let y = 192. + 39. * (i % 8) as f32;
             ui.text(
-                575.,
+                632.,
                 y + 3.,
-                160.,
+                151.,
                 14.,
                 if friend.online { JADE } else { MUTED },
                 brief(&friend.name, 11),
             );
             ui.button(
-                747.,
+                795.,
                 y,
                 62.,
                 24.,
@@ -131,6 +177,6 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
                 Click::Play(Action::Unfriend(friend.index)),
             );
         }
-        pages(ui, 583., 533., page, total);
+        pages(ui, 639., 536., page, total);
     }
 }

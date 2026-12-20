@@ -2,6 +2,8 @@
 
 pub const CLASS_NAMES: [&str; 3] = ["战士", "法师", "道士"];
 pub const MAX_CHARACTERS: usize = 4;
+/// Shared/Globals.cs MaxGroup
+pub const MAX_GROUP_SIZE: usize = 15;
 pub const MAX_CHAT_UTF16: usize = 80;
 pub const HARVEST_DELAY_MS: u64 = 350;
 

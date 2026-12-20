@@ -21,6 +21,7 @@ mod guild;
 mod inventory;
 mod mine;
 mod npc;
+mod party;
 mod quests;
 mod skills;
 mod trade;

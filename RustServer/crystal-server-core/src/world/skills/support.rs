@@ -62,7 +62,7 @@ struct Trap {
 }
 
 impl<P: WorldProvider> World<P> {
-    fn health_at(&self, map: i32, id: u32) -> Option<(i32, i32, u8)> {
+    pub(in crate::world) fn health_at(&self, map: i32, id: u32) -> Option<(i32, i32, u8)> {
         let (x, y, hp, max) = if let Some(p) = self.players.get(&id).filter(|p| p.map_index == map)
         {
             (p.x, p.y, p.hp, p.stats.total.get(Stat::HP))

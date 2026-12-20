@@ -27,15 +27,7 @@ pub(super) struct LootConfig {
     max_monster_gold: u32,
 }
 impl LootConfig {
-    pub fn load(map_dir: &std::path::Path) -> Self {
-        let cfg = map_dir
-            .parent()
-            .map(|p| p.join("Configs/Setup.ini"))
-            .filter(|p| p.is_file())
-            .map(|p| super::configs::load_setup_config(&p));
-        let cfg = cfg
-            .as_ref()
-            .unwrap_or_else(|| super::configs::setup_config());
+    pub fn from_setup(cfg: &super::configs::SetupConfig) -> Self {
         Self {
             ordinary_ms: i64::from(cfg.game.item_timeout.max(0)) * 60_000,
             death_ms: i64::from(cfg.game.player_died_item_timeout.max(0)) * 60_000,

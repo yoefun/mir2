@@ -6,6 +6,7 @@ use crystal_shared_proto::{
     guild::{Rank, SGuildStatus},
     io::{read_bool, read_i32_le, read_string},
     social::*,
+    user::group::{SGroupMembersMap, SSendMemberLocation},
 };
 use std::collections::BTreeMap;
 
@@ -24,6 +25,12 @@ pub struct Friend {
     pub online: bool,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MemberLocation {
+    pub map: String,
+    pub position: Option<Position>,
+}
+
 #[derive(Default)]
 pub struct Social {
     pub guild: Option<SGuildStatus>,
@@ -32,6 +39,7 @@ pub struct Social {
     pub notice: Vec<String>,
     pub allow_group: bool,
     pub group: Vec<String>,
+    pub locations: BTreeMap<String, MemberLocation>,
     pub friends: Vec<Friend>,
     pub invite: Option<Invitation>,
     pub trade: Option<String>,
@@ -48,25 +56,64 @@ pub struct Social {
 }
 
 impl Play {
+    fn clear_group(&mut self) {
+        if !self.social.group.is_empty() {
+            self.message("你已离开队伍。".to_owned());
+        }
+        self.social.group.clear();
+        self.social.locations.clear();
+    }
+
+    pub(super) fn apply_member_position(&mut self, id: Id, b: &[u8]) -> io::Result<()> {
+        if id == Id::GroupMembersMap {
+            let m = SGroupMembersMap::decode(b)?;
+            if let Some(entry) = self.social.locations.get_mut(&m.player_name) {
+                entry.map = m.player_map;
+                entry.position = None;
+            }
+        } else {
+            let m = SSendMemberLocation::decode(b)?;
+            if let Some(entry) = self.social.locations.get_mut(&m.member_name) {
+                entry.position = Some(pos(m.member_location_x, m.member_location_y));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_social(&mut self, id: Id, b: &[u8]) -> io::Result<bool> {
         match id {
-            Id::SwitchGroup => self.social.allow_group = SSwitchGroup::decode(b)?.allow_group,
+            Id::SwitchGroup => {
+                self.social.allow_group = SSwitchGroup::decode(b)?.allow_group;
+                if !self.social.allow_group {
+                    self.clear_group();
+                    if matches!(self.social.invite, Some(Invitation::Group(_))) {
+                        self.social.invite = None;
+                    }
+                }
+            }
             Id::GroupInvite => {
                 self.social.invite = Some(Invitation::Group(SGroupInvite::decode(b)?.name))
             }
             Id::AddMember => {
                 let name = SAddMember::decode(b)?.name;
-                if !self.social.group.contains(&name) {
+                if self.social.group.len() < classic::MAX_GROUP_SIZE
+                    && !self.social.group.contains(&name)
+                {
+                    self.social
+                        .locations
+                        .insert(name.clone(), MemberLocation::default());
                     self.social.group.push(name.clone());
                     self.message(format!("{name} 加入队伍"));
                 }
             }
             Id::DeleteMember => {
                 let name = SDeleteMember::decode(b)?.name;
-                self.social.group.retain(|n| n != &name);
-                self.message(format!("{name} 离开队伍"));
+                if self.social.locations.remove(&name).is_some() {
+                    self.social.group.retain(|n| n != &name);
+                    self.message(format!("{name} 离开队伍"));
+                }
             }
-            Id::DeleteGroup => self.social.group.clear(),
+            Id::DeleteGroup => self.clear_group(),
             Id::FriendUpdate => {
                 let mut r = b;
                 let mut friends = Vec::new();
