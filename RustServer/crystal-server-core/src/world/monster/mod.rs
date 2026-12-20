@@ -1,4 +1,5 @@
 pub(crate) mod attacks;
+pub(crate) mod spatial;
 use crate::stats::Stats;
 use crate::world::drop::DropInfo;
 use crate::world::types::{BuffType, PetKind};

@@ -20,7 +20,7 @@ use crate::world::config::WorldConfig;
 use crate::world::map::{self};
 use crate::world::map_item::{LootConfig, MapLoot};
 use crate::world::magic::UserMagic;
-use crate::world::monster::MonsterInstance;
+use crate::world::monster::spatial::Monsters;
 use crate::world::monster_runtime::RespawnRuntime;
 use crate::world::player::PlayerState;
 use crate::world::provider::WorldProvider;
@@ -618,7 +618,7 @@ pub struct World<P: WorldProvider> {
     pub(crate) players: HashMap<SessionId, PlayerState>,
     pub(crate) maps: Arc<std::sync::Mutex<HashMap<i32, Arc<map::Map>>>>,
     /// Spawned monsters keyed by map_index.
-    pub(crate) monsters: HashMap<i32, Vec<MonsterInstance>>,
+    pub(crate) monsters: HashMap<i32, Monsters>,
     pub(super) mining: super::mining::Mining,
     pub(super) carcasses: HashMap<u64, super::harvest::Carcass>,
     pub(crate) next_monster_id: u64,

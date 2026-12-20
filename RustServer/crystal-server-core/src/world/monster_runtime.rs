@@ -50,7 +50,10 @@ impl<P: WorldProvider> World<P> {
         }
 
         // 即使只有地下怪物也要标记地图已初始化，后续入场不能重复生成。
-        self.monsters.insert(map_index,Vec::new());
+        self.monsters.insert(
+            map_index,
+            super::monster::spatial::Monsters::new(map.width, map.height),
+        );
         let mut runtimes=Vec::new();
         for spawn in &map.info.respawns {
             if spawn.monster_index<=0 || self.provider.get_monster_info(spawn.monster_index).is_none(){continue}
@@ -106,29 +109,33 @@ impl<P: WorldProvider> World<P> {
     }
 
     /// 只复制刚进入视野的怪物。宠物和主人同图时即使暂时超距也继续跟踪。
-    pub fn monster_view_changes(&self,sid:SessionId,range:u32,known:&std::collections::HashSet<u64>)
-        ->(std::collections::HashSet<u64>,Vec<(MonsterInstance,Option<u8>)>){
-        let mut visible=std::collections::HashSet::with_capacity(known.len());
-        let mut added=Vec::new();
-        if let Some(p)=self.players.get(&sid){
-            if let Some(list)=self.monsters.get(&p.map_index){
-                for m in list{
-                    if (m.x.abs_diff(p.x)<=range && m.y.abs_diff(p.y)<=range)
-                        || (m.is_pet && m.owner_session_id==Some(sid)){
-                        visible.insert(m.id);
-                        if !known.contains(&m.id){added.push((m.clone(),self.revealed_seconds(m.id as u32)));}
-                    }
-                }
+    pub fn monster_view_changes(
+        &self,
+        sid: SessionId,
+        range: u32,
+        known: &std::collections::HashSet<u64>,
+    ) -> (std::collections::HashSet<u64>, Vec<(MonsterInstance, Option<u8>)>) {
+        let Some(p) = self.players.get(&sid) else { return Default::default() };
+        let Some(list) = self.monsters.get(&p.map_index) else { return Default::default() };
+        let mut visible = std::collections::HashSet::with_capacity(known.len());
+        let mut entering = Vec::new();
+        list.nearby(p.x, p.y, range, Some(sid), |index, m| {
+            visible.insert(m.id);
+            if !known.contains(&m.id) {
+                entering.push(index);
             }
-        }
-        (visible,added)
+        });
+        // 分块查询会改变迭代顺序，新对象仍按原列表顺序出包。
+        entering.sort_unstable();
+        let added = entering.into_iter().map(|index| {
+            let m = &list[index];
+            (m.clone(), self.revealed_seconds(m.id as u32))
+        }).collect();
+        (visible, added)
     }
 
     pub fn monsters_for_map(&self, map_index: i32) -> Vec<MonsterInstance> {
-        self.monsters
-            .get(&map_index)
-            .cloned()
-            .unwrap_or_default()
+        self.monsters.get(&map_index).map(|list| list.to_vec()).unwrap_or_default()
     }
 
     /// Query monsters on a given map within a rectangular view range around the
@@ -1203,90 +1210,35 @@ impl<P: WorldProvider> World<P> {
                     continue;
                 }
 
-                // Select the best monster target within range (for instant kills).
+                // 守卫只检查攻击范围内的候选者。同距离仍按原始刷怪顺序决定目标。
                 let mut best_monster: Option<(usize, i32)> = None;
-
-                for j in 0..len {
-                    if j == i {
-                        continue;
+                monsters.nearby(guard_x, guard_y, attack_range as u32, None, |j, t| {
+                    if t.hp <= 0 || (t.x == guard_x && t.y == guard_y) {
+                        return;
                     }
-
-                    let t = &monsters[j];
-                    if t.hp <= 0 {
-                        continue;
-                    }
-
                     let Some(t_info) = self.provider.get_monster_info(t.monster_index) else {
-                        continue;
+                        return;
                     };
-
-                    if GUARD_AIS.contains(&t_info.ai) {
-                        continue;
+                    if GUARD_AIS.contains(&t_info.ai) || matches!(t_info.ai, 1 | 2 | 3) {
+                        return;
                     }
-
-                    // Mirror C# MonsterObject.IsAttackTarget(MonsterObject
-                    // attacker) rules for guards and TaoGuards when deciding
-                    // which monsters may be attacked:
-                    //
-                    // - Deer/Hen/Tree types (AI 1/2/3) are never targeted.
-                    // - Guard (AI 6/113) only attack wild monsters or pets
-                    //   whose master is red (PKPoints >= 200).
-                    // - TaoGuard (AI 58) attack wild monsters and pets whose
-                    //   master is not in Peace attack mode.
-                    if matches!(t_info.ai, 1 | 2 | 3) {
-                        continue;
-                    }
-
-                    if matches!(guard_ai, 6 | 113) {
-                        let mut allowed = false;
-                        if let Some(owner_sid) = t.owner_session_id {
-                            if let Some(owner) = self.players.get(&owner_sid) {
-                                if owner.pk_points >= 200 {
-                                    allowed = true;
-                                }
-                            }
-                        } else {
-                            // Wild monster (no master) is always valid.
-                            allowed = true;
-                        }
-
-                        if !allowed {
-                            continue;
-                        }
-                    } else if guard_ai == 58 {
-                        let mut allowed = false;
-                        if let Some(owner_sid) = t.owner_session_id {
-                            if let Some(owner) = self.players.get(&owner_sid) {
-                                let mode = AttackMode::from_u8(owner.attack_mode);
-                                if mode != AttackMode::Peace {
-                                    allowed = true;
-                                }
-                            }
-                        } else {
-                            // Wild monster is always valid for TaoGuard.
-                            allowed = true;
-                        }
-
-                        if !allowed {
-                            continue;
+                    // 大刀守卫只攻击红名的宠物，道士守卫只攻击主人未处于和平模式的宠物。
+                    if let Some(sid) = t.owner_session_id {
+                        let owner = self.players.get(&sid);
+                        let permitted = match guard_ai {
+                            6 | 113 => owner.is_some_and(|p| p.pk_points >= 200),
+                            58 => owner.is_some_and(|p| AttackMode::from_u8(p.attack_mode) != AttackMode::Peace),
+                            _ => true,
+                        };
+                        if !permitted {
+                            return;
                         }
                     }
-
-                    let dx = t.x - guard_x;
-                    let dy = t.y - guard_y;
-                    let dist = dx.abs().max(dy.abs());
-                    if dist == 0 || dist > attack_range {
-                        continue;
+                    let dist = guard_x.abs_diff(t.x).max(guard_y.abs_diff(t.y)) as i32;
+                    if best_monster.is_none_or(|(old, d)| (dist, j) < (d, old)) {
+                        best_monster = Some((j, dist));
                     }
-
-                    match best_monster {
-                        None => best_monster = Some((j, dist)),
-                        Some((_, best_dist)) if dist < best_dist => {
-                            best_monster = Some((j, dist));
-                        }
-                        _ => {}
-                    }
-                }
+                });
 
                 // Optionally select the best red-name player target for PK guards.
                 let mut best_player: Option<(u32, i32, i32, u8, i32)> = None;

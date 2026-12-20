@@ -17,6 +17,7 @@ mod equipment;
 mod harvest;
 mod loot;
 mod mining;
+mod visibility;
 mod duel;
 mod wizard;
 

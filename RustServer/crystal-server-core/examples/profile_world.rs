@@ -1,5 +1,7 @@
 //! 真实内容查询的可选微基准。使用同一份只读数据和原始表，以中位数减小调度抖动。
 //! cargo run --release -p crystal-server-core --example profile_world -- <Server.MirDB 所在目录>
+#[path = "profile_world/ticks.rs"]
+mod ticks;
 use crystal_server_core::world::{buff, map, WorldDatabase, WorldProvider};
 use std::{env, hint::black_box, path::PathBuf, time::Instant};
 
@@ -69,6 +71,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("无可用内容".into());
     }
     let runtime = db.into_runtime();
+    if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--ticks")) {
+        for sessions in [2, 32, 256] {
+            ticks::run(&runtime, &root, sessions)?;
+        }
+        return Ok(());
+    }
     let original: &WorldDatabase = &runtime;
     assert_eq!(queries(original), rows);
     assert_eq!(queries(&runtime), rows);
