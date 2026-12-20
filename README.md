@@ -29,6 +29,10 @@ Crystal has become the foundation for most private Legend of Mir 2 servers world
 
 ---
 
+## Rust 开发文档
+
+[开发文档索引](docs/README.md)
+
 ## 🔗 Quick Links
 
 ### LOMCN Community

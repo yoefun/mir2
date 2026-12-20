@@ -367,3 +367,7 @@ RustServer/deploy/
 .windsurf/
 .cursor/
 RustServer/Exports/*.bin
+
+# Local agent instructions
+/AGENTS.md
+/agent.md
