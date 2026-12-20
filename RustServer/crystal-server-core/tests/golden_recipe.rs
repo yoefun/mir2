@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +39,7 @@ fn expected_jev_path(jev_root: &Path, rel: &str) -> PathBuf {
 
 #[test]
 fn golden_recipe_bonebroth() {
-    let jev_root = PathBuf::from(std::env::var("JEV_ROOT").expect("set JEV_ROOT to your Jev directory"));
+    let jev_root = support::jev_root();
 
     let mirdb_path = expected_jev_path(&jev_root, "Server.MirDB");
     let item_infos = map::load_item_infos_from_mirdb(&mirdb_path).expect("failed to load items from Server.MirDB");

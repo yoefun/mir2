@@ -317,9 +317,22 @@ impl ClientPacketId {
     }
 }
 
-#[repr(i16)]
-#[derive(Copy, Clone, Debug)]
-pub enum ServerPacketId {
+// 同一个编号表生成枚举与反向查找，未知包保留给旧版兼容处理。
+macro_rules! server_packets {
+    ($($name:ident = $id:literal,)*) => {
+        #[repr(i16)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+        pub enum ServerPacketId { $($name = $id,)* }
+
+        impl ServerPacketId {
+            pub fn from_i16(id:i16)->Option<Self> {
+                match id { $($id => Some(Self::$name),)* _ => None }
+            }
+        }
+    };
+}
+
+server_packets! {
     Connected = 0,
     ClientVersion = 1,
     Disconnect = 2,

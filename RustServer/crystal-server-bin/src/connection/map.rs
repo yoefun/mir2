@@ -260,6 +260,7 @@ impl LoginConnection {
         let map_changed = self.handle_world_events(events, out);
         if map_changed {
             self.known_monsters.clear();
+            self.known_ground.clear();
             self.known_npcs.clear();
             self.known_players.clear();
             self.known_heroes.clear();

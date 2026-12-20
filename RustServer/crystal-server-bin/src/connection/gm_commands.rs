@@ -459,13 +459,7 @@ impl LoginConnection {
                 if let (Some(ref account_id), Some(char_idx)) =
                     (self.account_id.as_ref(), self.current_char_index)
                 {
-                    let magics = {
-                        let world = self.world.lock().unwrap();
-                        world.player_magics(self.session_id)
-                    };
-                    let _ = self
-                        .store
-                        .save_character_magics(account_id, char_idx, &magics);
+                    self.save_magics(account_id, char_idx);
                 }
 
             self.send_system_chat(
@@ -524,6 +518,7 @@ impl LoginConnection {
             let map_changed = self.handle_world_events(events, out);
             if map_changed {
                 self.known_monsters.clear();
+                self.known_ground.clear();
                 self.known_npcs.clear();
                 self.known_players.clear();
                 self.known_heroes.clear();

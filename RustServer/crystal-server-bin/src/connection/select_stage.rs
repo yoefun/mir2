@@ -26,7 +26,7 @@ use crystal_shared_proto::login::{
 };
 use crystal_shared_proto::map::SMapInformation;
 use crystal_shared_proto::quest::{SChangeQuest, SCompleteQuest};
-use crystal_shared_proto::item::{SNewItemInfo, SNewRecipeInfo, SUserStorage, SResizeStorage};
+use crystal_shared_proto::item::{SNewItemInfo, SUserStorage, SResizeStorage};
 use crystal_shared_proto::scene::{
     SBaseStatsInfo,
     SHeroBaseStatsInfo,
@@ -63,7 +63,6 @@ use crystal_shared_proto::io::{
     write_string,
     write_u64_le,
 };
-use crystal_shared_proto::hero::{SHeroInformation, SUpdateHeroSpawnState};
 
 use super::{LoginConnection, Stage};
 
@@ -74,6 +73,12 @@ impl LoginConnection {
         out: &mut Vec<Vec<u8>>,
     ) {
         if let Some(acc_id) = &self.account_id {
+            if let Err(result) = crystal_game_model::classic::check_character(
+                &msg.name, msg.gender, msg.class, self.characters.len(),
+            ) {
+                out.push(Self::encode_raw(SNewCharacter { result }.encode()));
+                return;
+            }
             if let Ok(Some(_)) = self.store.find_character_by_name(&msg.name) {
                 out.push(Self::encode_raw(SNewCharacter { result: 5 }.encode()));
                 return;
@@ -93,8 +98,7 @@ impl LoginConnection {
                     };
 
                     self.characters.push(info.clone());
-                    out.push(Self::encode_raw(SNewCharacter { result: 10 }.encode()));
-
+                    // C# Envir.NewCharacter 只发送 NewCharacterSuccess。
                     let succ = SNewCharacterSuccess { char_info: info };
                     if let Ok(raw) = succ.encode() {
                         out.push(Self::encode_raw(raw));
@@ -148,6 +152,11 @@ impl LoginConnection {
         out: &mut Vec<Vec<u8>>,
     ) {
         if let Some(acc_id) = &self.account_id {
+            // 不可见的旧职业仍留在存档，不能用旧索引删除。
+            if !self.characters.iter().any(|ch| ch.index == msg.character_index) {
+                out.push(Self::encode_raw(SDeleteCharacter { result: 1 }.encode()));
+                return;
+            }
             let ok = self
                 .store
                 .delete_character(acc_id, msg.character_index)
@@ -182,9 +191,36 @@ impl LoginConnection {
         if let Some(ch) = self
             .characters
             .iter()
-            .find(|c| c.index == msg.character_index)
+            .find(|c| c.index == msg.character_index && crystal_game_model::classic::playable(c.class, c.gender))
             .cloned()
         {
+            // 先验证地图与存档，再提交登录状态。失败时仍处于选角页。
+            let Some(account_id) = self.account_id.as_deref() else {
+                out.push(Self::encode_raw(SStartGame { result: 1, resolution: 0 }.encode().unwrap()));
+                return;
+            };
+            let Some((map, spawn_x, spawn_y, initial_direction)) =
+                self.login_position(account_id, ch.index)
+            else {
+                out.push(Self::encode_raw(SStartGame { result: 3, resolution: 0 }.encode().unwrap()));
+                return;
+            };
+            let map_info_core = &map.info;
+            let (Ok(all_magics), Ok(saved_items), Ok(stats_opt),Ok(refining),Ok((journal,quest_inventory))) = (
+                self.store.load_character_magics(account_id, ch.index),
+                self.store.load_character_items(account_id, ch.index),
+                self.store.load_character_stats(account_id, ch.index),
+                self.store.load_refinement(account_id,ch.index),
+                self.store.load_quest_journal(account_id,ch.index).and_then(|mut journal| {
+                    let bag=journal.decode_bag()?;
+                    Ok((journal,bag))
+                }),
+            ) else {
+                // 不以空白状态进入世界，避免退出时覆盖读取失败的存档。
+                tracing::warn!(character = ch.index, "角色存档读取失败");
+                out.push(Self::encode_raw(SStartGame { result: 0, resolution: 0 }.encode().unwrap()));
+                return;
+            };
             let (guild_name, guild_rank_name) = if let Some(ref account_id) = self.account_id {
                 if let Ok(Some((name, rank_idx))) =
                     self.store.load_character_guild(account_id, ch.index)
@@ -202,16 +238,12 @@ impl LoginConnection {
                 (String::new(), String::new())
             };
 
+            let pk_points=stats_opt.as_ref().map_or(0,|s|s.pk_points.max(0));
+            let name_colour_argb=world::player::name_colour(pk_points,false);
             self.stage = Stage::InGame;
             self.current_char_index = Some(ch.index);
 
-            let (hair, allow_observe) = {
-                let world = self.world.lock().unwrap();
-                (
-                    world.player_hair(self.session_id).unwrap_or(0),
-                    world.player_allow_observe(self.session_id).unwrap_or(false),
-                )
-            };
+            let hair = self.world.lock().unwrap().player_hair(self.session_id).unwrap_or(0);
 
             {
                 let mut map = self.player_summaries.lock().unwrap();
@@ -221,7 +253,7 @@ impl LoginConnection {
                         name: ch.name.clone(),
                         guild_name: guild_name.clone(),
                         guild_rank_name: guild_rank_name.clone(),
-                        name_colour_argb: -1,
+                        name_colour_argb,
                         class: ch.class,
                         gender: ch.gender,
                         level: ch.level,
@@ -274,59 +306,8 @@ impl LoginConnection {
                 }
             }
 
-            {
-                let world = self.world.lock().unwrap();
-                for recipe in &self.world_db.recipe_infos {
-                    if let Some(uid) =
-                        world.get_runtime_recipe_uid_by_item_index(recipe.item_index)
-                    {
-                        if let Some(runtime) = world.get_runtime_recipe_by_uid(uid) {
-                            let pkt = SNewRecipeInfo {
-                                recipe_bytes: runtime.client_bytes.clone(),
-                            };
-                            if let Ok(raw) = pkt.encode() {
-                                out.push(Self::encode_raw(raw));
-                            }
-                        }
-                    }
-                }
-            }
-
-            let stored_pos = if let Some(ref account_id) = self.account_id {
-                self
-                    .store
-                    .load_character_position(account_id, ch.index)
-                    .unwrap_or(None)
-            } else {
-                None
-            };
-
-            let stats_opt = if let Some(ref account_id) = self.account_id {
-                self
-                    .store
-                    .load_character_stats(account_id, ch.index)
-                    .unwrap_or(None)
-            } else {
-                None
-            };
-
-            if let Some(ref account_id) = self.account_id {
-                match self.store.load_character_hero_state(account_id, ch.index) {
-                    Ok(Some(state)) => {
-                        self.apply_loaded_hero_state(state);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        tracing::debug!(
-                            "load_character_hero_state failed for account_id={} idx={} err={:?}",
-                            account_id,
-                            ch.index,
-                            e,
-                        );
-                    }
-                }
-            }
-
+            // 1.76 不下发配方，不读取或激活已存的英雄。旧角色的英雄记录原样保留。
+            // 扩展版加载入口为 load_character_hero_state 和 apply_loaded_hero_state。
             let stored_friends: Vec<StoredFriend> = if let Some(ref account_id) = self.account_id {
                 self
                     .store
@@ -370,204 +351,20 @@ impl LoginConnection {
                 }
             };
 
-            // If expanded storage has expired while the account was offline,
-            // clear the flag before sending UserInformation/ResizeStorage so
-            // the client does not see stale expanded pages. This mirrors the
-            // C# PlayerObject.Process expiry behaviour at login time.
-            if account_storage.has_expanded_storage
-                && account_storage.expanded_storage_expiry_binary > 0
-            {
-                let expiry_ms = super::LoginConnection::dotnet_binary_to_unix_ms(
-                    account_storage.expanded_storage_expiry_binary,
-                );
-                let now_ms = super::LoginConnection::now_millis();
-                if expiry_ms > 0 && now_ms > expiry_ms {
-                    account_storage.has_expanded_storage = false;
-                    if let Some(ref account_id) = self.account_id {
-                        let _ = self
-                            .store
-                            .save_account_storage(account_id, &account_storage);
-                    }
-                }
-            }
+            // 扩展仓库旧档保留在数据库中，1.76 只展示普通仓库。
+            account_storage.slots.truncate(80);
+            account_storage.has_expanded_storage = false;
+            account_storage.expanded_storage_expiry_binary = 0;
+            account_storage.slots.truncate(80);
 
             let experience_for_world = stats_opt
                 .as_ref()
                 .map(|s| s.experience)
                 .unwrap_or(0);
 
-            let bind_pos = if let Some(ref account_id) = self.account_id {
-                self
-                    .store
-                    .load_character_bind(account_id, ch.index)
-                    .unwrap_or(None)
-            } else {
-                None
-            };
-
-            let map_info_core = {
-                let map_infos = &self.world_db.map_infos;
-                if let Some(pos) = &stored_pos {
-                    if let Some(info) = map_infos.iter().find(|m| m.index == pos.map_index) {
-                        info.clone()
-                    } else if let Some(info) = map_infos
-                        .iter()
-                        .find(|m| m.safe_zones.iter().any(|z| z.start_point))
-                    {
-                        info.clone()
-                    } else if let Some(info) = map_infos.first() {
-                        info.clone()
-                    } else {
-                        stub_map_info()
-                    }
-                } else if let Some(pos) = &bind_pos {
-                    if let Some(info) = map_infos.iter().find(|m| m.index == pos.map_index) {
-                        info.clone()
-                    } else if let Some(info) = map_infos
-                        .iter()
-                        .find(|m| m.safe_zones.iter().any(|z| z.start_point))
-                    {
-                        info.clone()
-                    } else if let Some(info) = map_infos.first() {
-                        info.clone()
-                    } else {
-                        stub_map_info()
-                    }
-                } else if let Some(info) = map_infos
-                    .iter()
-                    .find(|m| m.safe_zones.iter().any(|z| z.start_point))
-                {
-                    info.clone()
-                } else if let Some(info) = map_infos.first() {
-                    info.clone()
-                } else {
-                    stub_map_info()
-                }
-            };
-
-            let map_dir = &self.world_config.map_path;
-            let mut spawn_x: i32 = 0;
-            let mut spawn_y: i32 = 0;
-
-            match world::map::load_map_from_file(map_info_core.clone(), map_dir) {
-                Ok(loaded_map) => {
-                    tracing::debug!(
-                        "[core] Loaded map '{}' ({}x{}, walkable cells: {}) from {:?}",
-                        loaded_map.info.file_name,
-                        loaded_map.width,
-                        loaded_map.height,
-                        loaded_map.walkable_cells.len(),
-                        map_dir,
-                    );
-
-                    let (center_x, center_y) = map_info_core
-                        .safe_zones
-                        .iter()
-                        .find(|z| z.start_point)
-                        .or_else(|| map_info_core.safe_zones.first())
-                        .map(|z| (z.location_x, z.location_y))
-                        .unwrap_or_else(|| {
-                            (
-                                loaded_map.width as i32 / 2,
-                                loaded_map.height as i32 / 2,
-                            )
-                        });
-
-                    if let Some(&(wx, wy)) = loaded_map
-                        .walkable_cells
-                        .iter()
-                        .min_by_key(|(x, y)| {
-                            let dx = *x as i32 - center_x;
-                            let dy = *y as i32 - center_y;
-                            dx.abs() + dy.abs()
-                        })
-                    {
-                        spawn_x = wx as i32;
-                        spawn_y = wy as i32;
-                    } else {
-                        spawn_x = center_x;
-                        spawn_y = center_y;
-                    }
-
-                    if let Some(pos) = &stored_pos {
-                        if pos.map_index == map_info_core.index {
-                            spawn_x = pos.x;
-                            spawn_y = pos.y;
-                        }
-                    } else if let Some(pos) = &bind_pos {
-                        if pos.map_index == map_info_core.index {
-                            spawn_x = pos.x;
-                            spawn_y = pos.y;
-                        }
-                    }
-
-                    // Validate the final spawn position against the loaded map, mirroring
-                    // C# PlayerObject.StartGame's ValidPoint check. If a stored/bind
-                    // position is out of bounds or non-walkable (e.g. inside a shop
-                    // wall tile), fall back to the nearest walkable cell around the
-                    // SafeZone StartPoint (or map centre when no SafeZone exists).
-                    let spawn_out_of_bounds = spawn_x < 0
-                        || spawn_y < 0
-                        || spawn_x >= loaded_map.width as i32
-                        || spawn_y >= loaded_map.height as i32;
-                    let spawn_not_walkable = !spawn_out_of_bounds
-                        && !loaded_map.is_walkable(spawn_x as u16, spawn_y as u16);
-
-                    if spawn_out_of_bounds || spawn_not_walkable {
-                        tracing::debug!(
-                            "[core] spawn position ({}, {}) on map {} not walkable; falling back to SafeZone centre",
-                            spawn_x,
-                            spawn_y,
-                            loaded_map.info.index,
-                        );
-
-                        if let Some(&(wx, wy)) = loaded_map
-                            .walkable_cells
-                            .iter()
-                            .min_by_key(|(x, y)| {
-                                let dx = *x as i32 - center_x;
-                                let dy = *y as i32 - center_y;
-                                dx.abs() + dy.abs()
-                            })
-                        {
-                            spawn_x = wx as i32;
-                            spawn_y = wy as i32;
-                        } else {
-                            spawn_x = center_x;
-                            spawn_y = center_y;
-                        }
-                    }
-
-                    if stored_pos.is_none() && bind_pos.is_none() {
-                        if let Some(ref account_id) = self.account_id {
-                            let bind = CharacterPosition {
-                                map_index: map_info_core.index,
-                                x: spawn_x,
-                                y: spawn_y,
-                                direction: 0,
-                            };
-                            let _ = self
-                                .store
-                                .save_character_bind(account_id, ch.index, &bind);
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!(
-                        "[core] Failed to load map '3' from {:?}: {} (falling back to stub packets)",
-                        map_dir, e
-                    );
-                }
-            }
-
-            let mut user_magics: Vec<WorldUserMagic> = if let Some(ref account_id) = self.account_id {
-                self
-                    .store
-                    .load_character_magics(account_id, ch.index)
-                    .unwrap_or_else(|_| Vec::new())
-            } else {
-                Vec::new()
-            };
+            let (mut user_magics, inactive): (Vec<_>, Vec<_>) = all_magics
+                .into_iter().partition(|m| crystal_game_model::classic::owns_skill(ch.class, m.spell));
+            self.inactive_magics = inactive;
 
             // Mirror the C# CharacterInfo loader behaviour where UserMagic.CastTime
             // is reset on login (magic.CastTime = int.MinValue). Our cooldown
@@ -593,16 +390,6 @@ impl LoginConnection {
                 }
             }
 
-            if let Some(ref account_id) = self.account_id {
-                let _ = self
-                    .store
-                    .save_character_magics(account_id, ch.index, &user_magics);
-            }
-
-            let initial_direction = stored_pos
-                .as_ref()
-                .map(|p| p.direction)
-                .unwrap_or(0);
             let job = world::Job::from_u8(ch.class).unwrap_or(world::Job::Warrior);
 
             // Initialise / update player in world first.
@@ -649,14 +436,15 @@ impl LoginConnection {
             };
             self.handle_world_events(events, out);
 
-            if let Some(ref account_id) = self.account_id {
-                if let Ok(Some((inv, eq, refine_slots))) =
-                    self.store.load_character_items(account_id, ch.index)
-                {
-                    let mut world = self.world.lock().unwrap();
-                    world.set_player_items(self.session_id, inv, eq);
-                    world.set_player_refine_slots(self.session_id, refine_slots);
-                }
+            {
+                let mut world=self.world.lock().unwrap();
+                world.restore_quests(self.session_id,journal,quest_inventory.clone());
+                world.restore_refinement(self.session_id,refining);
+            }
+            if let Some((inv, eq, refine_slots)) = saved_items {
+                let mut world = self.world.lock().unwrap();
+                world.set_player_items(self.session_id, inv, eq);
+                world.set_player_refine_slots(self.session_id, refine_slots);
             }
 
             self.current_map_index = map_info_core.index;
@@ -694,6 +482,7 @@ impl LoginConnection {
             };
 
             let raw_stats = stats_opt.unwrap_or(CharacterStats {
+                pk_points,
                 hp: 100,
                 mp: 50,
                 experience: 0,
@@ -712,6 +501,7 @@ impl LoginConnection {
             let clamped_mp = raw_stats.mp.clamp(0, max_mp.max(0));
 
             let stats = CharacterStats {
+                pk_points,
                 hp: clamped_hp,
                 mp: clamped_mp,
                 experience: raw_stats.experience,
@@ -720,6 +510,11 @@ impl LoginConnection {
             };
 
             self.current_stats = Some(stats.clone());
+            {
+                let mut world=self.world.lock().unwrap();
+                world.set_player_hp_mp(self.session_id, stats.hp, stats.mp);
+                world.restore_player_pk(self.session_id,pk_points);
+            }
 
             let user = SUserInformation {
                 object_id: self.session_id,
@@ -727,7 +522,7 @@ impl LoginConnection {
                 name: ch.name,
                 guild_name,
                 guild_rank: guild_rank_name,
-                name_colour_argb: -1,
+                name_colour_argb,
                 class: ch.class,
                 gender: ch.gender,
                 level: ch.level,
@@ -740,28 +535,21 @@ impl LoginConnection {
                 experience: stats.experience,
                 max_experience,
                 level_effects: 0,
-                has_hero: self.hero_spawn_state >= 2,
-                hero_behaviour: self.hero_behaviour,
+                has_hero: false,
+                hero_behaviour: 0,
                 gold: stats.gold as u32,
-                credit: stats.credit as u32,
+                credit: 0, // 保留旧档元宝，仅屏蔽显示和消费。
                 has_expanded_storage: account_storage.has_expanded_storage,
                 expanded_storage_expiry_binary: account_storage.expanded_storage_expiry_binary,
-                magics: magic_bytes.clone(),
+                magics: magic_bytes,
+                quest_inventory,
                 summoned_creature_type: 0,
                 creature_summoned: false,
-                allow_observe,
+                allow_observe: false,
                 observer: false,
             };
             if let Ok(raw) = user.encode() {
                 out.push(Self::encode_raw(raw));
-            }
-
-            if self.hero_spawn_state >= 2 {
-                self.send_hero_bootstrap(out);
-                let state_pkt = SUpdateHeroSpawnState {
-                    state: self.hero_spawn_state,
-                };
-                out.push(Self::encode_raw(state_pkt.encode()));
             }
 
             if !map_info_core.no_teleport {
@@ -818,6 +606,7 @@ impl LoginConnection {
 
             self.send_safezone_border_spells(map_info_core.index, out);
             self.known_monsters.clear();
+            self.known_ground.clear();
             self.known_npcs.clear();
             self.known_players.clear();
             self.known_heroes.clear();
@@ -947,6 +736,7 @@ impl LoginConnection {
                 const QUEST_STATE_ADD: u8 = 0;
 
                 for progress in active_quests {
+                    self.quest_info(progress.quest_id.0,out);
                     let quest_bytes = match progress.to_client_progress_bytes(now_ms) {
                         Ok(bytes) => bytes,
                         Err(e) => {
@@ -970,26 +760,8 @@ impl LoginConnection {
                 }
             }
 
-            let mut storage_bytes = Vec::new();
-            let has_storage_array = !account_storage.slots.is_empty();
-            let _ = write_bool(&mut storage_bytes, has_storage_array);
-            if has_storage_array {
-                let _ = write_i32_le(&mut storage_bytes, account_storage.slots.len() as i32);
-                for slot in &account_storage.slots {
-                    let _ = write_bool(&mut storage_bytes, slot.is_some());
-                    if let Some(item) = slot {
-                        if let Ok(bytes) = item.encode_to_bytes() {
-                            storage_bytes.extend_from_slice(&bytes);
-                        }
-                    }
-                }
-            }
-
-            let storage_pkt = SUserStorage {
-                storage_bytes,
-            };
-            if let Ok(raw) = storage_pkt.encode() {
-                out.push(Self::encode_raw(raw));
+            if let Err(error)=Self::send_storage(&account_storage.slots,out) {
+                tracing::warn!(?error, "仓库载入失败");
             }
 
             let resize_pkt = SResizeStorage {
@@ -1016,18 +788,9 @@ impl LoginConnection {
                 }
             }
 
-            // Send the GameShop list to the client, mirroring the C#
-            // PlayerObject.GetGameShop behaviour that enqueues a
-            // GameShopInfo packet for each GameShopItem when a player
-            // enters the game. For now we do not track purchases, so the
-            // stock level is taken directly from the mir.db GameShopItem
-            // record.
-            self.send_full_gameshop(out);
-
-            // Send any stored mail for this character, approximating the
-            // C# behaviour where pending mail is delivered on login via
-            // a ReceiveMail packet containing ClientMail blobs.
-            self.send_full_mailbox(ch.index, out);
+            // 1.76 屏蔽商城和邮件。保留扩展协议实现及原始存档。
+            // self.send_full_gameshop(out);
+            // self.send_full_mailbox(ch.index, out);
         } else {
             let err = SStartGame {
                 result: 2,
@@ -1037,6 +800,42 @@ impl LoginConnection {
                 out.push(Self::encode_raw(raw));
             }
         }
+    }
+
+    fn login_position(
+        &self, account: &str, index: i32,
+    ) -> Option<(std::sync::Arc<world::map::Map>, i32, i32, u8)> {
+        let stored = self.store.load_character_position(account, index).ok()?;
+        let bind = self.store.load_character_bind(account, index).ok()?;
+        for pos in stored.iter().chain(bind.iter()) {
+            let Some(map) = self.world.lock().unwrap().get_or_load_map(pos.map_index) else {
+                continue;
+            };
+            if !map.info.no_reconnect && map.valid_point(pos.x, pos.y) {
+                return Some((map, pos.x, pos.y, pos.direction.min(7)));
+            }
+            if !map.info.no_reconnect {
+                if let Some((x, y)) = map.start_point() {
+                    return Some((map, x, y, 0));
+                }
+            }
+        }
+        for info in &self.world_db.map_infos {
+            if !info.safe_zones.iter().any(|zone| zone.start_point) {
+                continue;
+            }
+            let Some(map) = self.world.lock().unwrap().get_or_load_map(info.index) else {
+                continue;
+            };
+            if let Some((x, y)) = map.start_point() {
+                if bind.is_none() {
+                    let pos = CharacterPosition { map_index: info.index, x, y, direction: 0 };
+                    self.store.save_character_bind(account, index, &pos).ok()?;
+                }
+                return Some((map, x, y, 0));
+            }
+        }
+        None
     }
 
     fn load_notice_from_file() -> Option<(NoticeData, i64)> {
@@ -1291,48 +1090,5 @@ impl LoginConnection {
         if let Ok(raw) = pkt.encode() {
             out.push(Self::encode_raw(raw));
         }
-    }
-}
-
-fn stub_map_info() -> world::map::MapInfo {
-    world::map::MapInfo {
-        index: 0,
-        file_name: "3".to_string(),
-        title: "StubMap".to_string(),
-        mini_map: 0,
-        big_map: 0,
-        light: 0,
-        map_dark_light: 0,
-        music: 0,
-        weather_particles: 0,
-        no_teleport: false,
-        no_reconnect: false,
-        no_random: false,
-        no_escape: false,
-        no_recall: false,
-        no_drug: false,
-        no_position: false,
-        no_throw_item: false,
-        no_drop_player: false,
-        no_drop_monster: false,
-        no_names: false,
-        no_mount: false,
-        need_bridle: false,
-        no_fight: false,
-        fight: false,
-        fire: false,
-        fire_damage: 0,
-        lightning: false,
-        lightning_damage: 0,
-        no_town_teleport: false,
-        no_reincarnation: false,
-        no_reconnect_map: String::new(),
-        mine_zones: Vec::new(),
-        mine_index: 0,
-        gt: false,
-        gt_index: 0,
-        safe_zones: Vec::new(),
-        respawns: Vec::new(),
-        movements: Vec::new(),
     }
 }

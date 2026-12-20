@@ -3,12 +3,11 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 
-use crystal_server_core::account::{AccountStore, CharacterPosition, CharacterSummary};
+use crystal_server_core::account::{AccountStore, CharacterSummary};
 use crystal_server_core::world::{self, WorldConfig, WorldDatabase};
 use crystal_server_core::world::WorldProvider;
 use crystal_server_core::world::magic::{UserMagic as WorldUserMagic, encode_client_magic_bytes};
 use crystal_shared_proto::io::write_bool;
-use crystal_shared_proto::item::SResizeStorage;
 use crystal_shared_proto::login::{CKeepAlive, SKeepAlive};
 use crystal_shared_proto::packet::RawPacket;
 use crystal_shared_proto::scene::{SMagicLeveled, SNewMagic};
@@ -35,7 +34,7 @@ impl LoginConnection {
         exp_table: Arc<Vec<i64>>,
         player_summaries: Arc<Mutex<HashMap<world::SessionId, PlayerVisual>>>,
         chat_item_cache: Arc<Mutex<HashMap<u64, UserItemData>>>,
-        outboxes: Arc<Mutex<HashMap<world::SessionId, Vec<Vec<u8>>>>>,
+        outboxes: super::Outboxes,
         online_accounts: Arc<Mutex<HashMap<String, world::SessionId>>>,
         active_connections: Arc<AtomicU32>,
         timeout_ms: u64,
@@ -57,17 +56,20 @@ impl LoginConnection {
             direction: 0,
             current_char_index: None,
             current_stats: None,
+            inactive_magics: Vec::new(),
             hero_spawn_state: 0,
             hero_maximum_count: 8,
             hero_next_index: 1,
             hero_current: None,
             hero_storage: vec![None; 8],
             hero_behaviour: 0,
-            hero_spell_toggles: HashSet::new(),
             known_monsters: HashSet::new(),
+            known_ground: HashSet::new(),
             known_npcs: HashSet::new(),
             known_players: HashSet::new(),
             known_heroes: HashSet::new(),
+            open_npc: None,
+            npc_links: HashSet::new(),
             current_storage_npc_id: None,
             player_summaries,
             chat_item_cache,
@@ -133,119 +135,67 @@ impl LoginConnection {
         }
     }
 
-    pub(crate) fn handle_log_out(&mut self, out: &mut Vec<Vec<u8>>) {
-        self.on_disconnect(out);
+    pub(super) fn save_magics(&self, account_id: &str, char_idx: i32) {
+        let mut magics = self.world.lock().unwrap().player_magics(self.session_id);
+        magics.extend_from_slice(&self.inactive_magics);
+        if let Err(error) = self.store.save_character_magics(account_id, char_idx, &magics) {
+            tracing::warn!(?error, char_idx, "保存技能失败");
+        }
     }
 
-    fn on_disconnect(&mut self, out: &mut Vec<Vec<u8>>) {
-        if self.stage == Stage::InGame {
-            if let (Some(ref account_id), Some(char_idx)) =
-                (self.account_id.as_ref(), self.current_char_index)
-            {
-                let magics = {
-                    let world = self.world.lock().unwrap();
-                    world.player_magics(self.session_id)
-                };
-                let _ = self
-                    .store
-                    .save_character_magics(account_id, char_idx, &magics);
+    /// 取一次世界快照，在锁外保存。主动退出和断线必须使用相同的顺序。
+    pub(super) fn save_character(&self) -> Result<(), crystal_server_core::account::StoreError> {
+        let (Some(account), Some(index)) = (self.account_id.as_deref(), self.current_char_index) else {
+            return Ok(());
+        };
+        let sid = self.session_id;
+        let missing=||std::io::Error::new(std::io::ErrorKind::NotFound,"找不到待保存的角色");
+        let stats=self.current_stats.clone().ok_or_else(missing)?;
+        let (mut assets,level,journal,mut magics)={
+            let world=self.world.lock().unwrap();
+            let assets=world.character_assets(sid,account.to_owned(),stats).filter(|a|a.index==index).ok_or_else(missing)?;
+            (assets,world.player_level(sid).ok_or_else(missing)?,world.quest_journal(sid)?,world.player_magics(sid))
+        };
+        magics.extend_from_slice(&self.inactive_magics);
+        assets.magics=Some(magics);
+        self.store.save_progress(&assets,level,&journal)?;
+        self.store.flush_character(account, index)?;
+        self.store.update_character_last_access(account, index, Self::now_millis())
+    }
 
-                let (inventory, equipment) = {
-                    let world = self.world.lock().unwrap();
-                    world
-                        .player_items(self.session_id)
-                        .unwrap_or((
-                            crystal_server_core::item::Inventory::new_default(),
-                            crystal_server_core::item::Equipment::new_default(),
-                        ))
-                };
-                let refine_slots = {
-                    let world = self.world.lock().unwrap();
-                    world
-                        .player_refine_slots(self.session_id)
-                        .unwrap_or_else(|| vec![None; 16])
-                };
-                let _ = self
-                    .store
-                    .save_character_items(account_id, char_idx, &inventory, &equipment, &refine_slots);
+    pub(super) fn leave_world(&mut self) {
+        // Snapshot current party membership so we can notify remaining
+        // members after this player is removed from the world, mirroring
+        // C# PlayerObject.LeaveGroup on despawn.
+        let party_members_before = {
+            let world = self.world.lock().unwrap();
+            world.party_members_for_session(self.session_id)
+        };
 
-                let pos = CharacterPosition {
-                    map_index: self.current_map_index,
-                    x: self.current_x,
-                    y: self.current_y,
-                    direction: self.direction,
-                };
-                let _ = self
-                    .store
-                    .save_character_position(account_id, char_idx, &pos);
+        // Remove the player from the world state and occupancy tracking so
+        // that disconnected characters no longer block movement.
+        {
+            let mut world = self.world.lock().unwrap();
+            world.remove_player_from_world(self.session_id);
+        }
 
-                if let Some(ch) = self
-                    .characters
+        if let Some(members_before) = party_members_before {
+            let total = members_before.len();
+            if total >= 2 {
+                let leaver_sid = self.session_id;
+                let leaving_name = members_before
                     .iter()
-                    .find(|c| c.index == char_idx)
-                {
-                    let _ = self
-                        .store
-                        .update_character_level(account_id, char_idx, ch.level);
+                    .find(|(sid, _)| *sid == leaver_sid)
+                    .map(|(_, name)| name.clone())
+                    .unwrap_or_else(String::new);
 
-                    // Also persist the last-access time for this
-                    // character, mirroring the C# server's
-                    // CharacterInfo.LastLogoutDate behaviour. We store the
-                    // value as Unix ms in the database and convert to
-                    // DateTime.ToBinary-compatible ticks when sending it to
-                    // the legacy client.
-                    let now_ms = super::LoginConnection::now_millis();
-                    let _ = self
-                        .store
-                        .update_character_last_access(account_id, char_idx, now_ms);
-                }
-            }
-
-            // Snapshot current party membership so we can notify remaining
-            // members after this player is removed from the world, mirroring
-            // C# PlayerObject.LeaveGroup on despawn.
-            let party_members_before = {
-                let world = self.world.lock().unwrap();
-                world.party_members_for_session(self.session_id)
-            };
-
-            // Remove the player from the world state and occupancy tracking so
-            // that disconnected characters no longer block movement.
-            {
-                let mut world = self.world.lock().unwrap();
-                world.remove_player_from_world(self.session_id);
-            }
-
-            if let Some(members_before) = party_members_before {
-                let total = members_before.len();
-                if total >= 2 {
-                    let leaver_sid = self.session_id;
-                    let leaving_name = members_before
-                        .iter()
-                        .find(|(sid, _)| *sid == leaver_sid)
-                        .map(|(_, name)| name.clone())
-                        .unwrap_or_else(String::new);
-
-                    let mut outboxes = self.outboxes.lock().unwrap();
-                    if total > 2 && !leaving_name.is_empty() {
-                        let pkt = SDeleteMember {
-                            name: leaving_name.clone(),
-                        };
-                        if let Ok(raw) = pkt.encode() {
-                            let encoded = Self::encode_raw(raw);
-                            for (sid, _) in &members_before {
-                                if *sid == leaver_sid {
-                                    continue;
-                                }
-                                outboxes
-                                    .entry(*sid)
-                                    .or_default()
-                                    .push(encoded.clone());
-                            }
-                        }
-                    } else {
-                        let pkt = SDeleteGroup;
-                        let encoded = Self::encode_raw(pkt.encode());
+                let mut outboxes = self.outboxes.lock().unwrap();
+                if total > 2 && !leaving_name.is_empty() {
+                    let pkt = SDeleteMember {
+                        name: leaving_name.clone(),
+                    };
+                    if let Ok(raw) = pkt.encode() {
+                        let encoded = Self::encode_raw(raw);
                         for (sid, _) in &members_before {
                             if *sid == leaver_sid {
                                 continue;
@@ -256,16 +206,46 @@ impl LoginConnection {
                                 .push(encoded.clone());
                         }
                     }
+                } else {
+                    let pkt = SDeleteGroup;
+                    let encoded = Self::encode_raw(pkt.encode());
+                    for (sid, _) in &members_before {
+                        if *sid == leaver_sid {
+                            continue;
+                        }
+                        outboxes
+                            .entry(*sid)
+                            .or_default()
+                            .push(encoded.clone());
+                    }
                 }
             }
         }
+        self.outboxes.lock().unwrap().remove(&self.session_id);
+        self.player_summaries.lock().unwrap().remove(&self.session_id);
+        self.current_char_index = None;
+        self.current_stats = None;
+        self.inactive_magics.clear();
+        self.pending_moves.clear();
+        self.clear_npc();
+    }
 
+    pub(crate) fn handle_log_out(&mut self, out: &mut Vec<Vec<u8>>) {
+        self.close_trade(out);
+        self.handle_refine_cancel(&mut Vec::new());
+        if let Err(error) = self.save_character() {
+            tracing::error!(?error, "角色保存失败，保留在线状态");
+            out.push(Self::encode_raw(SLogOutFailed.encode()));
+            return;
+        }
+        self.leave_world();
         if let Some(ref acc_id) = self.account_id {
             let chars: Vec<SelectInfo> = self
                 .store
                 .list_characters(acc_id)
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|c| crystal_game_model::classic::playable(c.class, c.gender))
                 .map(|c: CharacterSummary| SelectInfo {
                     index: c.index,
                     name: c.name,
@@ -288,12 +268,6 @@ impl LoginConnection {
             }
 
             self.stage = Stage::Select;
-            self.current_char_index = None;
-
-            {
-                let mut map = self.player_summaries.lock().unwrap();
-                map.remove(&self.session_id);
-            }
         } else {
             let resp = SLogOutFailed;
             out.push(Self::encode_raw(resp.encode()));
@@ -306,50 +280,7 @@ impl LoginConnection {
             out.push(Self::encode_raw(raw));
         }
 
-        // Mirror C# PlayerObject.Process behaviour for expanded storage
-        // expiry: if the rental has expired while the player is online,
-        // clear HasExpandedStorage and notify the client via ResizeStorage.
-        if self.stage == Stage::InGame {
-            if let Some(ref account_id) = self.account_id {
-                if let Ok(Some(mut storage)) = self.store.load_account_storage(account_id) {
-                    if storage.has_expanded_storage
-                        && storage.expanded_storage_expiry_binary > 0
-                    {
-                        let expiry_ms =
-                            super::LoginConnection::dotnet_binary_to_unix_ms(
-                                storage.expanded_storage_expiry_binary,
-                            );
-                        let now_ms = super::LoginConnection::now_millis();
-                        if expiry_ms > 0 && now_ms > expiry_ms {
-                            storage.has_expanded_storage = false;
-                            let _ = self
-                                .store
-                                .save_account_storage(account_id, &storage);
-
-                            self.send_system_chat(
-                                "Expanded storage has expired.",
-                                out,
-                            );
-
-                            let resize = SResizeStorage {
-                                size: storage.slots.len() as i32,
-                                has_expanded_storage: storage.has_expanded_storage,
-                                expiry_time_binary: storage
-                                    .expanded_storage_expiry_binary,
-                            };
-                            if let Ok(raw) = resize.encode() {
-                                out.push(Self::encode_raw(raw));
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Periodically refresh visibility so stationary clients still
-            // receive spawn packets (player/hero/object health), avoiding
-            // cases where objects are missed due to packet ordering.
-            self.update_visibility(out);
-        }
+        // 1.76 无仓库租期，心跳不访问数据库或修改扩展版存档。
     }
 
     /// Map item grade to ARGB name colour, mirroring the C# ItemObject

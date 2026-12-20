@@ -1,9 +1,9 @@
 //! 网络客户端核心实现
 
 use crate::events::NetEvent;
-use crate::reconnect::ReconnectStrategy;
 use crate::metrics::NetworkMetrics;
-use crystal_shared_proto::packet::RawPacket;
+use crate::reconnect::ReconnectStrategy;
+use crystal_shared_proto::packet::{PacketBuffer, RawPacket};
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -42,7 +42,11 @@ impl NetClient {
     /// * `addr` - 服务器地址
     /// * `strategy` - 重连策略
     pub fn connect_with_strategy(addr: &str, strategy: ReconnectStrategy) -> io::Result<Self> {
-        let rt = Runtime::new()?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("mir-client-net")
+            .enable_all()
+            .build()?;
         let addr = addr.to_string();
         let metrics = NetworkMetrics::default();
 
@@ -111,6 +115,7 @@ impl NetClient {
         mut strategy: ReconnectStrategy,
         mut metrics: NetworkMetrics,
     ) {
+        let mut first = true;
         loop {
             // 尝试连接
             match TcpStream::connect(&addr).await {
@@ -123,19 +128,33 @@ impl NetClient {
                         break;
                     } else {
                         metrics.record_connection();
-                        // 直接使用 outbound receiver（注意：这会在连接断开时消耗掉 receiver）
-                        // 如果需要重连，我们需要重新设计架构，让外部管理 receiver
-                        let need_reconnect = Self::run_connection(stream, &mut outbound, inbound.clone(), &mut metrics).await;
-                        
+                        // 旧连接未发出的动作不得带入新会话。
+                        if !first {
+                            while outbound.try_recv().is_ok() {}
+                        }
+                        first = false;
+                        let need_reconnect = Self::run_connection(
+                            stream,
+                            &mut outbound,
+                            inbound.clone(),
+                            &mut metrics,
+                        )
+                        .await;
+
                         if need_reconnect {
                             // 连接断开，检查是否需要重连
                             if !strategy.should_reconnect() {
                                 break;
                             }
-                            
+
                             // 等待重连延迟
                             let delay = strategy.next_delay();
-                            let _ = inbound.send(NetEvent::Error(format!("Reconnecting in {}ms...", delay.as_millis()))).await;
+                            let _ = inbound
+                                .send(NetEvent::Error(format!(
+                                    "Reconnecting in {}ms...",
+                                    delay.as_millis()
+                                )))
+                                .await;
                             tokio::time::sleep(delay).await;
                             strategy.record_attempt();
                         } else {
@@ -145,14 +164,16 @@ impl NetClient {
                     }
                 }
                 Err(e) => {
-                    let _ = inbound.send(NetEvent::Error(format!("connect error: {e}"))).await;
+                    let _ = inbound
+                        .send(NetEvent::Error(format!("connect error: {e}")))
+                        .await;
                     let _ = inbound.send(NetEvent::Disconnected).await;
-                    
+
                     // 检查是否需要重连
                     if !strategy.should_reconnect() {
                         break;
                     }
-                    
+
                     let delay = strategy.next_delay();
                     tokio::time::sleep(delay).await;
                     strategy.record_attempt();
@@ -169,7 +190,7 @@ impl NetClient {
     ) -> bool {
         let _ = inbound.send(NetEvent::Connected).await;
 
-        let mut buf: Vec<u8> = Vec::new();
+        let mut buf = PacketBuffer::default();
         let mut read_buf = [0u8; 4096];
 
         loop {
@@ -182,15 +203,23 @@ impl NetClient {
                             return false; // 正常断开，不需要重连
                         }
                         Ok(n) => {
-                            metrics.record_received(n);
-                            buf.extend_from_slice(&read_buf[..n]);
+                            buf.push(&read_buf[..n]);
                             loop {
-                                match RawPacket::decode(&buf) {
-                                    Some((packet, remaining)) => {
-                                        let _ = inbound.send(NetEvent::Packet(packet)).await;
-                                        buf = remaining.to_vec();
+                                match buf.next_packet() {
+                                    Ok(Some(packet)) => {
+                                        metrics.record_received(packet.payload.len()+4);
+                                        if inbound.send(NetEvent::Packet(packet)).await.is_err() {
+                                            return false;
+                                        }
                                     }
-                                    None => break,
+                                    Ok(None) => break,
+                                    Err(e) => {
+                                        metrics.record_error();
+                                        metrics.record_disconnection();
+                                        let _=inbound.send(NetEvent::Error(e.to_string())).await;
+                                        let _=inbound.send(NetEvent::Disconnected).await;
+                                        return false;
+                                    }
                                 }
                             }
                         }
@@ -225,4 +254,3 @@ impl NetClient {
         }
     }
 }
-

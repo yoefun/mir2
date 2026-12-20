@@ -1,14 +1,312 @@
-//! 对话框系统
+//! 弹窗只持有选择状态。价格、数量、可用服务与任务来自已收到的服务端数据。
+mod character;
+mod inventory;
+mod npc;
+mod social;
+use crate::{
+    front::{Click, Field, Front},
+    layout::*,
+    link::Link,
+};
+use crystal_client_net::play::{Action, Play, Service};
+use std::io;
 
-mod common;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Panel {
+    Inventory,
+    Character,
+    Inspect,
+    Skills,
+    Merchant,
+    Social,
+    Quests,
+    Settings,
+    Guild,
+}
 
-pub use common::*;
+pub(crate) fn close(front: &mut Front, link: &mut Link) {
+    let play = &link.session.play;
+    let packet = match front.panel {
+        Some(Panel::Merchant) if play.merchant.id.is_some() => Some(Action::Call("@EXIT".into())),
+        Some(Panel::Social) if play.social.trade.is_some() => Some(Action::CancelTrade),
+        Some(Panel::Social) if play.social.invite.is_some() => Some(Action::Reply(false)),
+        _ => None,
+    };
+    if let Some(action) = packet {
+        if let Err(e) = link.play(action) {
+            link.report(e);
+        }
+    }
+    front.close_panels();
+}
 
-// 对话框类型
-pub mod inventory;
-pub mod character;
-pub mod chat_options;
-pub mod guild;
-pub mod npc;
-pub mod main;
+fn invalid(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason)
+}
 
+pub(crate) fn action(cmd: &Click, front: &mut Front, link: &mut Link) -> io::Result<()> {
+    let play = &link.session.play;
+    let item = |n: usize| {
+        play.bag
+            .inventory
+            .get(n)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| invalid("请先选择物品"))
+    };
+    let mut update = true;
+    let mut send = None;
+    match cmd {
+        Click::Panel(next) => {
+            let toggle = front.panel != Some(*next);
+            close(front, link);
+            link.play(Action::Stop)?;
+            if toggle {
+                front.show(*next);
+                if *next == Panel::Guild
+                    && link
+                        .session
+                        .play
+                        .user
+                        .as_ref()
+                        .is_some_and(|u| !u.guild_name.is_empty())
+                {
+                    send = Some(Action::GuildNotice);
+                }
+            }
+        }
+        Click::Close => close(front, link),
+        Click::Page(direction) => {
+            front.page = front.page.saturating_add_signed(*direction as isize)
+        }
+        Click::Spell(s) => front.spell = Some(*s),
+        Click::Quest(q) => {
+            front.quest = Some(*q);
+            front.reward = None;
+        }
+        Click::Reward(id, n) => {
+            front.quest = Some(*id);
+            front.reward = Some(*n);
+        }
+        Click::Slot(n) => {
+            front.confirm_item = None;
+            if let Some((from, id)) = front.move_from.take() {
+                if item(from)?.unique_id != id {
+                    return Err(invalid("物品已变更，请重新选择"));
+                }
+                if from != *n {
+                    send = Some(Action::Move(from, *n));
+                }
+            }
+            front.slot = Some(*n);
+        }
+        Click::Activate => {
+            if let Some(i) = front.slot {
+                item(i)?;
+                send = Some(if front.panel == Some(Panel::Merchant) {
+                    match play.merchant.service {
+                        Service::Refine | Service::CheckRefine => {
+                            let selected = item(i)?;
+                            let details = play
+                                .bag
+                                .info
+                                .get(&selected.item_index)
+                                .ok_or_else(|| invalid("物品资料尚未就绪"))?;
+                            if details.item_type == 1 {
+                                if front.confirm_item != Some(selected.unique_id) {
+                                    front.confirm_item = Some(selected.unique_id);
+                                    front.popup_dirty = true;
+                                    return Ok(());
+                                }
+                                if play.merchant.service == Service::CheckRefine {
+                                    Action::CheckRefine(i)
+                                } else {
+                                    Action::Refine(i)
+                                }
+                            } else {
+                                Action::DepositMaterial(i)
+                            }
+                        }
+                        Service::Storage => Action::Store(i),
+                        Service::Repair | Service::SpecialRepair => Action::Repair(i),
+                        Service::Sell | Service::BuySell => Action::Sell(i),
+                        _ => return Err(invalid("此处没有该服务")),
+                    }
+                } else {
+                    Action::Use(i)
+                });
+                front.slot = None;
+                front.confirm_item = None;
+                front.move_from = None;
+            }
+        }
+        Click::Move(from) => {
+            front.confirm_item = None;
+            front.move_from = if front.move_from.is_some() {
+                None
+            } else {
+                Some((*from, item(*from)?.unique_id))
+            };
+        }
+        Click::Drop => {
+            if let Some(n) = front.slot {
+                let id = item(n)?.unique_id;
+                if front.confirm_item == Some(id) {
+                    send = Some(Action::Drop(n));
+                    front.slot = None;
+                    front.confirm_item = None;
+                } else {
+                    front.confirm_item = Some(id);
+                }
+                front.move_from = None;
+            }
+        }
+        Click::Invite | Click::AddFriend => {
+            let name = front.value(Field::Contact).trim();
+            if name.is_empty() {
+                return Err(invalid("请填写角色名"));
+            }
+            send = Some(if matches!(cmd, Click::Invite) {
+                Action::Invite(name.into())
+            } else {
+                Action::Friend(name.into())
+            });
+            front.focus = None;
+        }
+        Click::OfferGold => {
+            let value = front
+                .value(Field::Amount)
+                .parse::<u32>()
+                .map_err(|_| invalid("请填写正确的金币数量"))?;
+            send = Some(Action::OfferGold(value));
+            front.focus = None;
+        }
+        Click::Names => front.names = !front.names,
+        Click::Volumes => front.volumes = !front.volumes,
+        Click::Sound => front.sound = !front.sound,
+        Click::Map => front.show_map = !front.show_map,
+        Click::History => {
+            front.chat_history = !front.chat_history;
+            front.base_dirty = true;
+        }
+        Click::Cast(key) => send = Some(super::game::cast(play, *key, None)?),
+        Click::Harvest => send = Some(Action::Harvest(play.motion.dir)),
+        Click::Play(action) => {
+            front.confirm_item = None;
+            if matches!(action, Action::Call(_)) {
+                front.slot = None;
+                front.page = 0;
+            }
+            update = matches!(
+                action,
+                Action::Bind(..) | Action::Reply(_) | Action::ConfirmTrade(_)
+            );
+            send = Some(action.clone());
+        }
+        _ => return Ok(()),
+    }
+    if update {
+        front.popup_dirty = true;
+    }
+    if let Some(action) = send {
+        link.play(action)?;
+    }
+    Ok(())
+}
+
+fn heading(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, title: &str) {
+    ui.panel(x, y, w, h);
+    ui.text(x + 20., y + 12., w - 110., 23., GOLD, title);
+    ui.picture_button(193, x + w - 85., y + 13., 68., 25., Click::Close);
+    ui.rect(x + 15., y + 48., w - 30., 1., BRONZE);
+}
+
+fn pages(ui: &mut Ui, x: f32, y: f32, page: usize, total: usize) {
+    if total < 2 {
+        return;
+    }
+    if page > 0 {
+        ui.button(x, y, 63., 25., "上一页", Click::Page(-1));
+    }
+    ui.center(
+        x + 65.,
+        y + 3.,
+        68.,
+        14.,
+        PAPER,
+        format!("{} / {}", page + 1, total),
+    );
+    if page + 1 < total {
+        ui.button(x + 138., y, 63., 25., "下一页", Click::Page(1));
+    }
+}
+
+pub(crate) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
+    let Some(panel) = front.panel else { return };
+    match panel {
+        Panel::Inventory => inventory::draw(ui, front, play),
+        Panel::Character | Panel::Inspect => character::draw(ui, play, panel == Panel::Inspect),
+        Panel::Skills => character::skills(ui, front, play),
+        Panel::Merchant => npc::draw(ui, front, play),
+        Panel::Social => social::draw(ui, front, play),
+        Panel::Quests => npc::quests(ui, front, play),
+        Panel::Settings => settings(ui, front, play),
+        Panel::Guild => social::guild(ui, play),
+    }
+}
+
+fn settings(ui: &mut Ui, front: &Front, play: &Play) {
+    heading(ui, 285., 65., 454., 506., "游戏设置");
+    for (n, (name, active, cmd)) in [
+        ("名字显示", front.names, Click::Names),
+        ("伤害数字", front.volumes, Click::Volumes),
+        ("音效", front.sound, Click::Sound),
+        ("小地图", front.show_map, Click::Map),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.select(
+            311. + 208. * (n % 2) as f32,
+            130. + 40. * (n / 2) as f32,
+            194.,
+            31.,
+            &format!("{name}    {}", if active { "开" } else { "关" }),
+            cmd,
+            active,
+        );
+    }
+    ui.text(313., 222., 384., 16., GOLD, "攻击模式");
+    for (n, s) in ["和平", "组队", "行会", "敌对", "善恶", "全体"]
+        .into_iter()
+        .enumerate()
+    {
+        ui.select(
+            311. + 68. * n as f32,
+            249.,
+            63.,
+            29.,
+            s,
+            Click::Play(Action::Mode(n as u8)),
+            play.mode == n as u8,
+        );
+    }
+    ui.text(313., 295., 384., 16., GOLD, "召唤兽模式");
+    for (n, s) in ["跟随攻击", "只跟随", "只攻击", "休息"]
+        .into_iter()
+        .enumerate()
+    {
+        ui.select(
+            311. + 102. * n as f32,
+            321.,
+            96.,
+            29.,
+            s,
+            Click::Play(Action::PetMode(n as u8)),
+            play.pet_mode == n as u8,
+        );
+    }
+    ui.text(313.,369.,402.,14.,PAPER,"左键行走或交互，右键奔跑，Ctrl ＋ 点击转身\n方向键或 WASD 移动，Shift 奔跑，空格攻击\n1 至 6 使用物品，F1 至 F8 施法，R 回城复活\nTab 拾取，H 采集，M 地图，N 名字，回车聊天");
+    ui.button(314., 510., 125., 33., "返回选角", Click::Logout);
+    ui.button(450., 510., 125., 33., "退出游戏", Click::Exit);
+    ui.button(586., 510., 125., 33., "继续游戏", Click::Close);
+}

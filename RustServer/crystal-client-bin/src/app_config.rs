@@ -15,9 +15,3 @@ pub(crate) struct LibTestConfig {
     pub(crate) lib_path: PathBuf,
     pub(crate) lib_index: usize,
 }
-
-#[derive(Resource, Clone)]
-pub(crate) struct LoginUiConfig {
-    pub(crate) data_dir: PathBuf,
-    pub(crate) server_addr: String,
-}

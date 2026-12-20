@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -95,7 +97,7 @@ fn golden_quests() {
         let item_lookup = |name: &str| item_name_to_index.get(name).copied();
         let monster_lookup = |name: &str| monster_name_to_index.get(name).copied();
 
-        let jev_root = std::env::var("JEV_ROOT").expect("set JEV_ROOT to your Jev directory");
+        let jev_root = support::jev_root();
         let quest_path = Path::new(&jev_root)
             .join("Envir")
             .join("Quests")

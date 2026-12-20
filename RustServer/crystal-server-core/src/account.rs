@@ -47,6 +47,8 @@ pub struct CharacterPosition {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CharacterStats {
+    #[serde(default)]
+    pub pk_points: i32,
     pub hp: i32,
     pub mp: i32,
     pub experience: i64,
@@ -167,7 +169,58 @@ struct AccountDb {
     accounts: Vec<StoredAccount>,
 }
 
+/// 沙巴克铁匠暂存的武器。交付时间独立于服务器进程的起始时刻。
+#[derive(Clone,Debug)]
+pub struct Refinement{
+    pub weapon:UserItemData,
+    pub ready_at_ms:i64,
+}
+
+/// 一次结算后的角色快照。位置和金币在同一事务提交，避免付费传送断线后只扣钱。
+#[derive(Debug,Clone)]
+pub struct CharacterAssets {
+    pub account:String,
+    pub index:i32,
+    pub stats:CharacterStats,
+    pub position:CharacterPosition,
+    /// 仅在学书和角色下线时把活动及旧版技能一起写入。
+    pub magics:Option<Vec<UserMagic>>,
+    pub inventory:Inventory,
+    pub equipment:Equipment,
+    pub refine:Vec<Option<UserItemData>>,
+    pub refining:Option<Refinement>,
+}
+
+impl CharacterAssets {
+    pub fn snapshot(account:String, mut stats:CharacterStats, player:&crate::world::PlayerState) -> Self {
+        stats.hp = player.hp;
+        stats.mp = player.mp;
+        stats.experience = player.experience;
+        stats.pk_points = player.pk_points;
+        Self {
+            account, index:player.character_index, stats, magics:None,
+            position: CharacterPosition { map_index:player.map_index, x:player.x, y:player.y, direction:player.direction },
+            refining:player.refining.clone(),
+            inventory:player.inventory.clone(), equipment:player.equipment.clone(), refine:player.refine_slots.clone(),
+        }
+    }
+}
+
 pub trait AccountStore: Send + Sync {
+    fn load_refinement(&self,account:&str,index:i32)->Result<Option<Refinement>,StoreError>;
+    fn load_quest_journal(&self, account:&str, index:i32)->Result<crate::quest::QuestJournal, StoreError>;
+
+    /// 任务奖励、经验和完成标记必须在同一事务提交，否则重连可能重复领取。
+    fn save_progress(&self, assets:&CharacterAssets, level:u16, journal:&crate::quest::QuestJournal)->Result<(), StoreError>;
+
+    fn save_trade(&self,_changes:&[CharacterAssets;2])->Result<(),StoreError>{
+        Err(io::Error::new(io::ErrorKind::Unsupported,"此存储不支持双人交易事务").into())
+    }
+    /// 同步存储已立即可读。异步存储在切换角色前确认队列中该角色的写入。
+    fn flush_character(&self, _id: &str, _index: i32) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     fn account_exists(&self, id: &str) -> Result<bool, StoreError>;
     fn create_account(&self, id: &str, password: &str) -> Result<(), StoreError>;
     fn verify_password(&self, id: &str, password: &str) -> Result<bool, StoreError>;

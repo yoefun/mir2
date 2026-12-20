@@ -1237,6 +1237,7 @@ pub fn cast_soul_shield<P: WorldProvider>(
     // emitting both ObjectMagic (for nearby viewers) and Magic (for the
     // caster) in addition to a generic ObjectAttack.
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: caster_x,
@@ -1550,6 +1551,7 @@ pub fn cast_blessed_armour<P: WorldProvider>(
     // the client plays the correct spell animation in addition to the
     // generic ObjectAttack swing.
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: caster_x,

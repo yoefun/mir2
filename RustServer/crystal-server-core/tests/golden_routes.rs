@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -26,7 +28,7 @@ fn golden_routes_tvpatrol1() {
             .unwrap_or_else(|_| panic!("missing fixture {}; generate it with Tools.GoldenFixtures (routes)", path.display()));
         let fixture: RoutesFixture = serde_json::from_str(&raw).expect("invalid fixture json");
 
-        let jev_root = std::env::var("JEV_ROOT").expect("set JEV_ROOT to your Jev directory");
+        let jev_root = support::jev_root();
         let route_path = Path::new(&jev_root)
             .join("Envir")
             .join("Routes")

@@ -2,8 +2,7 @@
 
 use crate::libset::LibId;
 use crate::paths::AssetPaths;
-use bevy::prelude::*;
-use crystal_lib::{LibFile, LibError};
+use crystal_lib::{LibError, LibFile};
 use std::collections::HashMap;
 use thiserror::Error;
 
@@ -11,10 +10,10 @@ use thiserror::Error;
 pub enum LibStoreError {
     #[error("lib error: {0}")]
     Lib(#[from] LibError),
-    
+
     #[error("lib not found: {0:?}")]
     NotFound(LibId),
-    
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -83,4 +82,3 @@ impl LibStore {
         self.libs.clear();
     }
 }
-

@@ -288,7 +288,7 @@ where
             if let Some((s, e)) = start {
                 if e > s + 1 {
                     let sub = &trimmed[s + 1..e];
-                    let include_path = root_path.join(sub);
+                    let include_path = super::npc_script::join_rel(root_path,sub)?;
                     if let Ok(text) = content::read_to_string(&include_path) {
                         out.extend(text.lines().map(|l| l.to_string()));
                     }
@@ -301,6 +301,50 @@ where
     }
 
     Ok(out)
+}
+
+impl super::WorldDatabase {
+    /// MirDB 保存掉落表路径。和任务共用静态索引，不能在汉化后按展示名关联。
+    pub fn load_drops(&mut self,root:&Path)->Vec<String>{
+        self.drop_tables_loaded=true;
+        let items:std::collections::HashMap<_,_>=self.item_infos.iter()
+            .map(|i|(i.name.to_ascii_lowercase(),i.index)).collect();
+        let lookup=|name:&str|items.get(&name.to_ascii_lowercase()).copied();
+        let mut issues=Vec::new();
+        for monster in &mut self.monster_infos{
+            let file=if monster.drop_path.is_empty(){&monster.name}else{&monster.drop_path};
+            if file.is_empty(){continue}
+            let script=super::npc_script::script_path;
+            // C# ReloadDrops 使用 DropPath + ".txt"。少数旧导出只写了目录，
+            // 文件不存在时另查目录下的同名脚本。不能覆盖作者有意留空的掉落表。
+            let result=script(root,file).and_then(|path|{
+                if !monster.drop_path.is_empty() && !content::exists(&path){
+                    let nested=script(root,&format!("{file}/{}",monster.name))?;
+                    if content::exists(&nested){return load_drop_file(nested,0,&lookup)}
+                }
+                load_drop_file(&path,0,&lookup)
+            });
+            match result{
+                Ok(mut drops)=>{
+                    // Jev 沙巴克密道的三卷任务书仍在旧版同名表。仅合并此怪的缺失 Q 行，
+                    // 不把 Unused 的普通掉落、金币和已停用怪物恢复进游戏。
+                    if monster.name=="Zombie51" && matches!(file.replace('\\',"/").to_ascii_lowercase().as_str(),"mongchonprovince/sabuktomb"|"mongchonprovince/sabuktomb/zombie51"){
+                        let legacy=super::npc_script::script_path(root,"Unused/Zombies/Zombie51")
+                            .and_then(|p|load_drop_file(p,0,&lookup)).unwrap_or_default();
+                        for entry in legacy.into_iter().filter(|d|d.quest_required){
+                            if entry.item_index.is_some_and(|id|(1..=3).any(|v|lookup(&format!("BichonTales({v})"))==Some(id)))
+                                && !drops.iter().any(|d|d.item_index==entry.item_index){
+                                drops.push(entry);
+                            }
+                        }
+                    }
+                    monster.drops=drops;
+                },
+                Err(e)=>{monster.drops.clear();issues.push(format!("Drops/{file}  {e}"))}
+            }
+        }
+        issues
+    }
 }
 
 pub fn load_drop_file<P, F>(
@@ -323,7 +367,13 @@ where
             return Err(e);
         }
     };
-    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let mut lines:Vec<String>=text.lines().map(|l| {
+        // 这两个 Jev 文件的匕首概率与物品名之间漏了一个空格。
+        if matches!(path_ref.file_stem().and_then(|s|s.to_str()), Some("HiGreatGhoul"|"HiGreatGhoul0"))
+            && l.trim().eq_ignore_ascii_case("1/1RedDagger Q") {
+            "1/1 RedDagger Q".to_owned()
+        }else{l.to_owned()}
+    }).collect();
 
     let root = path_ref.parent().unwrap_or_else(|| Path::new("."));
     lines = expand_inserts(lines, root)?;

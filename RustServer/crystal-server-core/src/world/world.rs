@@ -1,6 +1,7 @@
  use std::collections::HashMap;
 
-use rand::{thread_rng, Rng};
+use std::sync::Arc;
+use rand::{thread_rng, Rng,SeedableRng};
 use super::Job;
 use crate::ranking::{RankCharacterInfo, RankingTables, RankType};
 use crate::stats::{Stat, Stats};
@@ -12,27 +13,25 @@ use crate::world::configs::{
     guild_member_cap_for_level,
     guild_settings,
     max_experience_for_level,
-    pet_template,
 };
 use crate::item::create_fresh_user_item;
-use crate::quest::{QuestId, QuestProgress, QuestType, RequiredClass};
+use crate::quest::{QuestId, QuestProgress, QuestType};
 use crate::world::config::WorldConfig;
 use crate::world::map::{self};
 use crate::world::map_item::MapItem;
 use crate::world::magic::UserMagic;
-use crate::world::monster::{MonsterAiState, MonsterInstance};
+use crate::world::monster::MonsterInstance;
 use crate::world::monster_runtime::RespawnRuntime;
 use crate::world::player::PlayerState;
 use crate::world::provider::WorldProvider;
-use crate::world::types::PetKind;
 use crystal_shared_proto::item_types::{ItemInfoData, UserItemData};
 
 pub type SessionId = u32;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CellOccupants {
-    players: Vec<SessionId>,
-    monsters: Vec<u64>,
+    pub(super) players: Vec<SessionId>,
+    pub(super) monsters: Vec<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -182,6 +181,7 @@ pub enum WorldCommand {
     Magic {
         session_id: SessionId,
         spell: u8,
+        spell_target_lock: bool,
         direction: u8,
         target_id: u32,
         x: i32,
@@ -231,6 +231,8 @@ pub enum WorldCommand {
 
 #[derive(Clone, Debug)]
 pub enum WorldEvent {
+    ReputationChanged{session_id:SessionId,pk_points:i32,name_colour_argb:i32},
+    DurabilityChanged {session_id:SessionId,unique_id:u64,current_dura:u16},
     UserLocation {
         session_id: SessionId,
         map_index: i32,
@@ -322,7 +324,12 @@ pub enum WorldEvent {
         level: u8,
         attack_type: u8,
     },
+    SpellMaterialsChanged {session_id:SessionId},
+    HealthRevealed {
+        object_id:u32, map_index:i32, x:i32, y:i32, percent:u8, expire:u8,
+    },
     ObjectMagic {
+        cast:bool,
         session_id: SessionId,
         map_index: i32,
         x: i32,
@@ -462,6 +469,8 @@ pub enum WorldEvent {
         y: i32,
         spell: u8,
     },
+    /// 仅更新本人的数值，不向旁观者广播治疗特效。
+    PlayerVitalsChanged { session_id: SessionId, hp: i32, mp: i32 },
     PlayerHealed {
         session_id: SessionId,
         map_index: i32,
@@ -573,14 +582,6 @@ pub enum WorldEvent {
         quest_id: i32,
         sharer_name: String,
     },
-    /// Notify the connection layer that a quest item should be removed from inventory.
-    /// Mirrors C# S.DeleteQuestItem behavior. Since Rust server uses regular inventory
-    /// instead of QuestInventory, this event triggers inventory refresh.
-    QuestItemRemoved {
-        session_id: SessionId,
-        unique_id: u64,
-        count: u16,
-    },
     /// Notify the connection layer that a player has died and should call default NPC Die page.
     /// Mirrors C# PlayerObject.Die -> CallDefaultNPC(DefaultNPCType.Die) behavior.
     PlayerDied {
@@ -604,15 +605,21 @@ pub struct World<P: WorldProvider> {
     pub(crate) config: WorldConfig,
     pub(crate) time_ms: i64,
     pub(crate) players: HashMap<SessionId, PlayerState>,
-    pub(crate) maps: std::sync::Arc<std::sync::Mutex<HashMap<i32, map::Map>>>,
+    pub(crate) maps: Arc<std::sync::Mutex<HashMap<i32, Arc<map::Map>>>>,
     /// Spawned monsters keyed by map_index.
     pub(crate) monsters: HashMap<i32, Vec<MonsterInstance>>,
     pub(crate) next_monster_id: u64,
     /// Items and gold currently present on maps, keyed by map_index.
     pub(crate) map_items: HashMap<i32, Vec<MapItem>>,
     pub(crate) next_map_item_id: u64,
+    pub(crate) npc_index: super::npc::NpcIndex,
     pub(crate) occupancy: HashMap<i32, HashMap<(i32, i32), CellOccupants>>,
-    pub(crate) map_spells: HashMap<i32, HashMap<(i32, i32), Vec<u8>>>,
+    pub(crate) ground:super::ground::Ground,
+    pub(crate) started_at_ms:i64,
+    pub(crate) refine_config:super::configs::RefineConfig,
+    pub(crate) skill_rng:rand::rngs::StdRng,
+    pub(crate) strikes: super::combat::impact::Strikes,
+    pub(crate) support:super::skills::support::Support,
     /// Per-map respawn runtime state, mirroring C# MapRespawn in a simplified form.
     pub(crate) respawns: HashMap<i32, Vec<RespawnRuntime>>,
     pub(crate) respawn_tick_counter: u64,
@@ -646,7 +653,14 @@ impl<P: WorldProvider> World<P> {
         let spawn_multiplier = config.spawn_multiplier;
         let respawn_base_spawn_rate_minutes = config.respawn_base_spawn_rate_minutes;
         let drop_rate = config.drop_rate;
+        let npc_index=super::npc::NpcIndex::new(provider.npc_infos());
+        let refine_config=config.map_path.parent().map(|root|root.join("Configs/RefineSystem.ini"))
+            .filter(|p|p.is_file()).map(|p|super::configs::load_refine_config(&p))
+            .unwrap_or_else(||super::configs::refine_config().clone());
         let mut world = World {
+            started_at_ms:chrono::Utc::now().timestamp_millis(),
+            refine_config,
+            npc_index,
             provider,
             config,
             time_ms: 0,
@@ -657,7 +671,10 @@ impl<P: WorldProvider> World<P> {
             map_items: HashMap::new(),
             next_map_item_id: 1_000_000_000,
             occupancy: HashMap::new(),
-            map_spells: HashMap::new(),
+            ground: Default::default(),
+            skill_rng:rand::rngs::StdRng::from_entropy(),
+            strikes: Default::default(),
+            support: Default::default(),
             respawns: HashMap::new(),
             respawn_tick_counter: 0,
             respawn_last_tick_ms: 0,
@@ -681,6 +698,12 @@ impl<P: WorldProvider> World<P> {
         world.init_runtime_recipes();
 
         world
+    }
+
+    /// 固定技能判定的随机序列，用于重复模拟攻杀蓄力和诱惑结果。
+    pub fn with_skill_seed(mut self,seed:u64)->Self{
+        self.skill_rng=rand::rngs::StdRng::seed_from_u64(seed);
+        self
     }
 
     fn init_runtime_recipes(&mut self) {
@@ -1141,819 +1164,6 @@ impl<P: WorldProvider> World<P> {
         }
     }
 
-    pub fn take_quest_for_player(
-        &mut self,
-        session_id: SessionId,
-        quest_id: i32,
-        now_ms: i64,
-    ) -> Option<QuestProgress> {
-        let info = match self.provider.get_quest_info(quest_id) {
-            Some(info) => info,
-            None => {
-                tracing::debug!(
-                    "[quest] take_quest_for_player: no QuestInfo found for session_id={} quest_id={}",
-                    session_id,
-                    quest_id,
-                );
-                return None;
-            }
-        };
-        let qid = QuestId(quest_id);
-
-        let (level, job, current_quest_count, completed_quests, already_taken) = {
-            let player = match self.players.get(&session_id) {
-                Some(p) => p,
-                None => {
-                    tracing::debug!(
-                        "[quest] take_quest_for_player: no PlayerState for session_id={} quest_id={}",
-                        session_id,
-                        quest_id,
-                    );
-                    return None;
-                }
-            };
-
-            (
-                i32::from(player.level),
-                player.job,
-                player.quests.len(),
-                player.completed_quests.clone(),
-                player.quests.contains_key(&qid),
-            )
-        };
-
-        if already_taken {
-            tracing::debug!(
-                "[quest] take_quest_for_player: quest already taken for session_id={} quest_id={}",
-                session_id,
-                quest_id,
-            );
-            return None;
-        }
-
-        if info.required_min_level > level || info.required_max_level < level {
-            tracing::debug!(
-                "[quest] take_quest_for_player: level out of range for session_id={} quest_id={} level={} min={} max={}",
-                session_id,
-                quest_id,
-                level,
-                info.required_min_level,
-                info.required_max_level,
-            );
-            return None;
-        }
-
-        let class_bit = match job {
-            Job::Warrior => 1,
-            Job::Wizard => 2,
-            Job::Taoist => 4,
-            Job::Assassin => 8,
-            Job::Archer => 16,
-        };
-        if (info.required_class.0 & class_bit) == 0 {
-            tracing::debug!(
-                "[quest] take_quest_for_player: class mismatch for session_id={} quest_id={} job={:?} required_class_bits={}",
-                session_id,
-                quest_id,
-                job,
-                info.required_class.0,
-            );
-            return None;
-        }
-
-        let mut required = info.required_quest;
-        while required != 0 {
-            if !completed_quests.contains(&required) {
-                tracing::debug!(
-                    "[quest] take_quest_for_player: missing required quest {} for session_id={} quest_id={}",
-                    required,
-                    session_id,
-                    quest_id,
-                );
-                return None;
-            }
-            required = match self.provider.get_quest_info(required) {
-                Some(q) => q.required_quest,
-                None => {
-                    tracing::debug!(
-                        "[quest] take_quest_for_player: required quest {} not found when checking chain for session_id={} quest_id={}",
-                        required,
-                        session_id,
-                        quest_id,
-                    );
-                    0
-                }
-            };
-        }
-
-        const MAX_CONCURRENT_QUESTS: usize = 20;
-        if current_quest_count >= MAX_CONCURRENT_QUESTS {
-            tracing::debug!(
-                "[quest] take_quest_for_player: too many concurrent quests for session_id={} quest_id={} current={} max={}",
-                session_id,
-                quest_id,
-                current_quest_count,
-                MAX_CONCURRENT_QUESTS,
-            );
-            return None;
-        }
-
-        const QUEST_TYPE_REPEATABLE: u8 = 2;
-        if info.quest_type.0 != QUEST_TYPE_REPEATABLE && completed_quests.contains(&quest_id) {
-            tracing::debug!(
-                "[quest] take_quest_for_player: quest already completed (non-repeatable) for session_id={} quest_id={}",
-                session_id,
-                quest_id,
-            );
-            return None;
-        }
-
-        let player = self.players.get_mut(&session_id)?;
-
-        let mut progress = QuestProgress::new_from_quest(info);
-        if progress.start_time_ms.is_none() {
-            progress.start_time_ms = Some(now_ms);
-        }
-
-        let item_infos = self.provider.item_infos();
-        let _ = progress.check_completed(info, item_infos, now_ms);
-
-        let progress_clone = progress.clone();
-        player.quests.insert(qid, progress);
-
-        if info.time_limit_seconds > 0 {
-            let key = format!("Quest-{}", quest_id);
-            self.set_player_timer(session_id, &key, info.time_limit_seconds, 1);
-        }
-
-        Some(progress_clone)
-    }
-
-    pub fn abandon_quest_for_player(
-        &mut self,
-        session_id: SessionId,
-        quest_id: i32,
-    ) -> Option<QuestProgress> {
-        let player = self.players.get_mut(&session_id)?;
-        let qid = QuestId(quest_id);
-
-        let progress = match player.quests.remove(&qid) {
-            Some(p) => p,
-            None => return None,
-        };
-
-        let key = format!("Quest-{}", quest_id);
-        self.expire_player_timer(session_id, &key);
-
-        Some(progress)
-    }
-
-    /// Recalculate quest bag and remove items that are no longer needed by any active quest.
-    /// Mirrors C# PlayerObject.RecalculateQuestBag behavior.
-    /// Since Rust server uses regular inventory instead of QuestInventory, we check all inventory
-    /// items and remove those that are no longer required by any active quest.
-    /// 
-    /// This function is called after quest completion or abandonment to clean up quest items
-    /// that are no longer needed.
-    pub fn recalculate_quest_bag(
-        &mut self,
-        session_id: SessionId,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        let player = match self.players.get_mut(&session_id) {
-            Some(p) => p,
-            None => return,
-        };
-
-        // Collect all active quest item requirements
-        let mut required_items: std::collections::HashSet<i32> = std::collections::HashSet::new();
-        
-        for quest_progress in player.quests.values() {
-            // Get quest info to check item requirements
-            if let Some(quest_info) = self.provider.get_quest_info(quest_progress.quest_id.0) {
-                // Add CarryItems
-                for carry_item in &quest_info.carry_items {
-                    required_items.insert(carry_item.item_index);
-                }
-                // Add ItemTasks
-                for item_task in &quest_info.item_tasks {
-                    required_items.insert(item_task.item_index);
-                }
-            }
-        }
-
-        // Check inventory and remove items that are no longer needed
-        // C#: for (int i = Info.QuestInventory.Length - 1; i >= 0; i--)
-        let mut items_to_remove: Vec<(usize, u64, u16)> = Vec::new();
-        
-        for (slot_index, slot) in player.inventory.slots.iter().enumerate() {
-            if let Some(item) = slot {
-                // Check if this item is still required by any active quest
-                if !required_items.contains(&item.item_index) {
-                    // Item is no longer needed, mark for removal
-                    items_to_remove.push((slot_index, item.unique_id, item.count));
-                }
-            }
-        }
-
-        // Remove items and send events (after releasing player borrow)
-        drop(player);
-        
-        for (slot_index, unique_id, count) in items_to_remove {
-            let player = match self.players.get_mut(&session_id) {
-                Some(p) => p,
-                None => break,
-            };
-            
-            // Remove item from inventory
-            if let Some(item) = &player.inventory.slots[slot_index] {
-                if item.unique_id == unique_id {
-                    player.inventory.slots[slot_index] = None;
-                    
-                    // Send DeleteQuestItem event (mirrors C# S.DeleteQuestItem)
-                    events.push(WorldEvent::QuestItemRemoved {
-                        session_id,
-                        unique_id,
-                        count,
-                    });
-                }
-            }
-        }
-    }
-
-    pub fn complete_quest_for_player(
-        &mut self,
-        session_id: SessionId,
-        quest_id: i32,
-        now_ms: i64,
-    ) -> Option<QuestProgress> {
-        let info = match self.provider.get_quest_info(quest_id) {
-            Some(info) => info,
-            None => return None,
-        };
-
-        let player = self.players.get_mut(&session_id)?;
-        let qid = QuestId(quest_id);
-
-        let item_infos = self.provider.item_infos();
-
-        // First, re-check completion and capture a snapshot of the quest
-        // progress before we remove it from the player's active quest list so
-        // that the connection layer can encode a matching ClientQuestProgress
-        // payload for SChangeQuest.
-        let completed_progress = {
-            let progress = match player.quests.get_mut(&qid) {
-                Some(p) => p,
-                None => return None,
-            };
-
-            let _ = progress.check_completed(info, item_infos, now_ms);
-            if progress.completed() {
-                Some(progress.clone())
-            } else {
-                None
-            }
-        };
-
-        let completed_progress = match completed_progress {
-            Some(p) => p,
-            None => return None,
-        };
-
-        const QUEST_TYPE_REPEATABLE: u8 = 2;
-        if info.quest_type.0 != QUEST_TYPE_REPEATABLE {
-            if !player.completed_quests.contains(&quest_id) {
-                player.completed_quests.push(quest_id);
-            }
-        }
-
-        player.quests.remove(&qid);
-
-        let key = format!("Quest-{}", quest_id);
-        self.expire_player_timer(session_id, &key);
-
-        Some(completed_progress)
-    }
-
-    /// Remove quest items (CarryItems and ItemTasks) from player inventory when quest is completed.
-    /// Mirrors C# PlayerObject.FinishQuest behavior where CarryItems and ItemTasks are removed
-    /// via TakeQuestItem calls. Since Rust server uses regular inventory instead of QuestInventory,
-    /// we remove items from the main inventory.
-    /// 
-    /// Note: This function should be called after complete_quest_for_player but before giving rewards.
-    pub fn remove_quest_items_for_completed_quest(
-        &mut self,
-        session_id: SessionId,
-        quest_id: i32,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        // Extract quest item data first to avoid borrow conflicts
-        let (carry_items, item_tasks) = {
-            let info = match self.provider.get_quest_info(quest_id) {
-                Some(info) => info,
-                None => return,
-            };
-            (info.carry_items.clone(), info.item_tasks.clone())
-        };
-
-        // Remove CarryItems (items that must be carried during quest)
-        // C#: foreach (QuestItemTask carryItem in quest.Info.CarryItems) { TakeQuestItem(carryItem.Item, carryItem.Count); }
-        for carry_item in &carry_items {
-            self.remove_quest_item_from_inventory(
-                session_id,
-                carry_item.item_index,
-                carry_item.count,
-                events,
-            );
-        }
-
-        // Remove ItemTasks (items collected for quest completion)
-        // C#: foreach (QuestItemTask iTask in quest.Info.ItemTasks) { TakeQuestItem(iTask.Item, iTask.Count); }
-        for item_task in &item_tasks {
-            self.remove_quest_item_from_inventory(
-                session_id,
-                item_task.item_index,
-                item_task.count,
-                events,
-            );
-        }
-    }
-
-    /// Internal helper to remove a quest item from player inventory.
-    /// Mirrors C# PlayerObject.TakeQuestItem behavior.
-    /// Since Rust server uses regular inventory, we search and remove from inventory slots.
-    fn remove_quest_item_from_inventory(
-        &mut self,
-        session_id: SessionId,
-        item_index: i32,
-        mut count: u16,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        // Collect items to remove first to avoid borrow conflicts
-        let mut items_to_remove: Vec<(u64, u16)> = Vec::new();
-        
-        {
-            let player = match self.players.get_mut(&session_id) {
-                Some(p) => p,
-                None => return,
-            };
-
-            // Search inventory for items matching item_index and collect removal info
-            // C#: for (int o = 0; o < Info.QuestInventory.Length; o++) { ... }
-            for slot in &mut player.inventory.slots {
-                if count == 0 {
-                    break;
-                }
-
-                if let Some(ref mut item) = slot {
-                    if item.item_index != item_index {
-                        continue;
-                    }
-
-                    let remove_count = count.min(item.count);
-                    items_to_remove.push((item.unique_id, remove_count));
-
-                    if remove_count >= item.count {
-                        // Remove entire item
-                        *slot = None;
-                    } else {
-                        // Reduce item count
-                        item.count -= remove_count;
-                    }
-
-                    count -= remove_count;
-                }
-            }
-        }
-
-        // Send events after releasing player borrow
-        for (unique_id, remove_count) in items_to_remove {
-            // Send DeleteQuestItem event (mirrors C# S.DeleteQuestItem)
-            events.push(WorldEvent::QuestItemRemoved {
-                session_id,
-                unique_id,
-                count: remove_count,
-            });
-        }
-    }
-
-    /// Check if a player can gain multiple items, mirroring C# HumanObject.CanGainItems behavior.
-    /// This checks inventory space considering stack sizes and existing stacks.
-    pub(crate) fn can_gain_items(
-        &self,
-        session_id: SessionId,
-        reward_items: &[UserItemData],
-    ) -> bool {
-        if reward_items.is_empty() {
-            return true;
-        }
-
-        let player = match self.players.get(&session_id) {
-            Some(p) => p,
-            None => return false,
-        };
-
-        // Count how many new slots we need (excluding items that can stack)
-        let mut needed_slots = 0;
-        let mut stackable_items: std::collections::HashMap<i32, u16> = std::collections::HashMap::new();
-
-        for item in reward_items {
-            let item_info = match self.provider.get_item_info(item.item_index) {
-                Some(info) => info,
-                None => continue,
-            };
-
-            if item_info.stack_size > 1 {
-                // Stackable item: check if we can add to existing stacks
-                let mut remaining_count = item.count;
-                
-                // First, try to add to existing stacks
-                for slot_opt in &player.inventory.slots {
-                    if let Some(existing_item) = slot_opt {
-                        if existing_item.item_index == item.item_index {
-                            let can_add = (item_info.stack_size - existing_item.count).min(remaining_count);
-                            remaining_count = remaining_count.saturating_sub(can_add);
-                            if remaining_count == 0 {
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // If there's remaining count, we need new slots
-                if remaining_count > 0 {
-                    let stack_count = stackable_items.entry(item.item_index).or_insert(0);
-                    *stack_count = stack_count.saturating_add(remaining_count);
-                }
-            } else {
-                // Non-stackable item: always needs a new slot
-                needed_slots += 1;
-            }
-        }
-
-        // Calculate slots needed for stackable items
-        for (item_index, total_count) in stackable_items {
-            let item_info = match self.provider.get_item_info(item_index) {
-                Some(info) => info,
-                None => continue,
-            };
-            // Each stack can hold up to stack_size items
-            let stacks_needed = ((total_count as u32 + item_info.stack_size as u32 - 1) / item_info.stack_size as u32) as usize;
-            needed_slots += stacks_needed;
-        }
-
-        // Count available slots
-        let available_slots = player.inventory.slots.iter().filter(|s| s.is_none()).count();
-
-        available_slots >= needed_slots
-    }
-
-    /// Check if a quest can be completed (rewards can be given), mirroring C# FinishQuest behavior.
-    /// This checks inventory space BEFORE completing the quest.
-    /// Returns (can_complete, reward_items) where reward_items is collected for space checking.
-    pub fn check_quest_rewards_space(
-        &self,
-        session_id: SessionId,
-        quest_id: i32,
-        selected_item_index: Option<i32>,
-    ) -> (bool, Vec<UserItemData>) {
-        use crate::item::create_fresh_user_item;
-
-        let info = match self.provider.get_quest_info(quest_id) {
-            Some(info) => info,
-            None => return (false, Vec::new()),
-        };
-
-        // Collect all reward items, handling stack sizes (mirroring C# FinishQuest)
-        let mut reward_items: Vec<UserItemData> = Vec::new();
-
-        // Process fixed rewards
-        for reward in &info.fixed_rewards {
-            let item_info = match self.provider.get_item_info(reward.item_index) {
-                Some(info) => info,
-                None => continue,
-            };
-
-            let mut count = reward.count;
-            while count > 0 {
-                let item_count = if item_info.stack_size >= count {
-                    count
-                } else {
-                    item_info.stack_size
-                };
-
-                let reward_item = create_fresh_user_item(&item_info, 0, item_count);
-                reward_items.push(reward_item);
-
-                count = count.saturating_sub(item_info.stack_size);
-            }
-        }
-
-        // Process selected item reward
-        if let Some(selected_index) = selected_item_index {
-            if let Some(reward) = info.select_rewards.iter().find(|r| r.item_index == selected_index) {
-                if let Some(item_info) = self.provider.get_item_info(reward.item_index) {
-                    let mut count = reward.count;
-                    while count > 0 {
-                        let item_count = if item_info.stack_size >= count {
-                            count
-                        } else {
-                            item_info.stack_size
-                        };
-
-                        let reward_item = create_fresh_user_item(&item_info, 0, item_count);
-                        reward_items.push(reward_item);
-
-                        count = count.saturating_sub(item_info.stack_size);
-                    }
-                }
-            }
-        }
-
-        // Check if player can gain all reward items
-        let can_gain = self.can_gain_items(session_id, &reward_items);
-        (can_gain, reward_items)
-    }
-
-    /// Give quest rewards to a player, mirroring C# QuestObject.GiveReward behavior.
-    /// Returns true if rewards were successfully given, false if inventory is full.
-    /// This function assumes space has already been checked and reward_items are provided.
-    pub fn give_quest_rewards(
-        &mut self,
-        session_id: SessionId,
-        quest_id: i32,
-        selected_item_index: Option<i32>,
-        reward_items: Vec<UserItemData>,
-        events: &mut Vec<WorldEvent>,
-    ) -> bool {
-        let info = match self.provider.get_quest_info(quest_id) {
-            Some(info) => info,
-            None => return false,
-        };
-
-        // Extract quest info data to avoid borrow conflicts
-        let exp_reward = info.exp_reward;
-        let credit_reward = info.credit_reward;
-        let gold_reward = info.gold_reward;
-        drop(info); // Release the provider borrow
-
-        // Give gold reward
-        if gold_reward > 0 {
-            events.push(WorldEvent::PlayerGainedGold {
-                session_id,
-                amount: gold_reward,
-            });
-        }
-
-        // Give experience reward
-        if exp_reward > 0 {
-            self.give_experience_to_player(session_id, exp_reward, events);
-        }
-
-        // Give credit reward
-        if credit_reward > 0 {
-            events.push(WorldEvent::PlayerGainedCredit {
-                session_id,
-                amount: credit_reward,
-            });
-        }
-
-        // Give all item rewards
-        for reward_item in reward_items {
-            self.give_item_to_player_direct(session_id, reward_item, events);
-        }
-
-        true
-    }
-
-    /// Give an item directly to a player (internal helper for quest rewards)
-    fn give_item_to_player_direct(
-        &mut self,
-        session_id: SessionId,
-        item: UserItemData,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        let item_info = match self.provider.get_item_info(item.item_index) {
-            Some(info) => info,
-            None => return,
-        };
-
-        let player = match self.players.get_mut(&session_id) {
-            Some(p) => p,
-            None => return,
-        };
-
-        // Try to add to existing stack first
-        let mut added = false;
-        if item_info.stack_size > 1 {
-            for slot_opt in player.inventory.slots.iter_mut() {
-                if let Some(existing_item) = slot_opt {
-                    if existing_item.item_index == item.item_index && existing_item.count < item_info.stack_size {
-                        let can_add = (item_info.stack_size - existing_item.count).min(item.count);
-                        existing_item.count += can_add;
-                        added = true;
-                        
-                        events.push(WorldEvent::PlayerGainedItem {
-                            session_id,
-                            item: existing_item.clone(),
-                        });
-                        break;
-                    }
-                }
-            }
-        }
-
-        // If not added to existing stack, find empty slot
-        if !added {
-            for slot_opt in player.inventory.slots.iter_mut() {
-                if slot_opt.is_none() {
-                    *slot_opt = Some(item.clone());
-                    
-                    events.push(WorldEvent::PlayerGainedItem {
-                        session_id,
-                        item,
-                    });
-                    break;
-                }
-            }
-        }
-    }
-
-    /// Give experience to a player with level cap checking
-    fn give_experience_to_player(
-        &mut self,
-        session_id: SessionId,
-        exp_amount: u32,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        // Get player level for experience calculation
-        let current_level = {
-            let player = self.players.get(&session_id);
-            if let Some(p) = player {
-                p.level
-            } else {
-                return;
-            }
-        };
-
-        // Check if player is at max level
-        const MAX_LEVEL: u16 = 50000; // Typical max level in Mir2
-        if i32::from(current_level) >= MAX_LEVEL as i32 {
-            return;
-        }
-
-        // Calculate experience and level up
-        let (new_exp, leveled_up, final_level) = {
-            let mut player = self.players.get_mut(&session_id).unwrap();
-            let old_exp = player.experience;
-            let new_exp = old_exp.saturating_add(exp_amount.into());
-            player.experience = new_exp;
-
-            // Check for level up
-            let mut leveled_up = false;
-            let mut level = player.level;
-            
-            while level < MAX_LEVEL {
-                // Calculate needed experience without holding player borrow
-                let needed = {
-                    // Release player borrow temporarily
-                    drop(player);
-                    self.get_exp_needed_for_level((level + 1).into()).into()
-                };
-                
-                // Re-borrow player to check experience
-                player = self.players.get_mut(&session_id).unwrap();
-                if player.experience < needed {
-                    break;
-                }
-                level += 1;
-                leveled_up = true;
-            }
-            
-            player.level = level;
-            (new_exp, leveled_up, level)
-        };
-
-        // Recalculate stats if leveled up
-        if leveled_up {
-            self.recalc_player_equipment_stats(session_id);
-            
-            // Restore HP/MP on level up
-            if let Some(player) = self.players.get_mut(&session_id) {
-                let max_hp = player.stats.total.get(Stat::HP).max(1);
-                let max_mp = player.stats.total.get(Stat::MP).max(0);
-                player.hp = max_hp;
-                player.mp = max_mp;
-            }
-        }
-
-        events.push(WorldEvent::GainExperience {
-            session_id,
-            amount: exp_amount,
-        });
-
-        if leveled_up {
-            let max_exp = self.get_exp_needed_for_level((final_level + 1).into()) as i64;
-            events.push(WorldEvent::PlayerLevelChanged {
-                session_id,
-                level: final_level as u16,
-                experience: new_exp,
-                max_experience: max_exp,
-            });
-        }
-    }
-
-    /// Get experience needed for a specific level
-    fn get_exp_needed_for_level(&self, level: i32) -> u32 {
-        // Standard Mir2 experience formula
-        // This is a simplified version - the actual formula is more complex
-        if level <= 1 {
-            return 0;
-        }
-        
-        // Basic formula: level^3 * 100
-        // This should be adjusted to match the C# server's exact formula
-        (level as u32).pow(3) * 100
-    }
-
-    /// Give an item to a player
-    fn give_item_to_player(
-        &mut self,
-        session_id: SessionId,
-        item_index: i32,
-        count: u16,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        let item_info = match self.provider.get_item_info(item_index) {
-            Some(info) => info,
-            None => return,
-        };
-
-        let player = match self.players.get_mut(&session_id) {
-            Some(p) => p,
-            None => return,
-        };
-
-        // Try to add to existing stack first
-        let mut added = false;
-        if item_info.stack_size > 1 {
-            for slot_opt in player.inventory.slots.iter_mut() {
-                if let Some(item) = slot_opt {
-                    if item.item_index == item_index && item.count < item_info.stack_size {
-                        let can_add = (item_info.stack_size - item.count).min(count);
-                        item.count += can_add;
-                        added = true;
-                        
-                        events.push(WorldEvent::PlayerGainedItem {
-                            session_id,
-                            item: item.clone(),
-                        });
-                        break;
-                    }
-                }
-            }
-        }
-
-        // If not added to existing stack, find empty slot
-        if !added {
-            for (i, slot_opt) in player.inventory.slots.iter_mut().enumerate() {
-                if slot_opt.is_none() {
-                    let new_item = UserItemData {
-                        item_index,
-                        count,
-                        current_dura: item_info.durability,
-                        max_dura: item_info.durability,
-                        unique_id: 0,
-                        soul_bound_id: 0,
-                        identified: true,
-                        cursed: false,
-                        slots: Vec::new(),
-                        gem_count: 0,
-                        added_stats: crystal_shared_proto::item_types::StatsMap { entries: Vec::new() },
-                        awake: crystal_shared_proto::item_types::AwakeData { awake_type: 0, values: Vec::new() },
-                        refined_value: 0,
-                        refine_added: 0,
-                        refine_success_chance: 0,
-                        wedding_ring: 0,
-                        expire_info: None,
-                        rental_information: None,
-                        is_shop_item: false,
-                        sealed_info: None,
-                        gm_made: false,
-                    };
-                    
-                    *slot_opt = Some(new_item.clone());
-                    
-                    events.push(WorldEvent::PlayerGainedItem {
-                        session_id,
-                        item: new_item,
-                    });
-                    break;
-                }
-            }
-        }
-    }
-
     /// Share a quest with party members, mirroring C# PlayerObject.ShareQuest behavior.
     /// Returns true if the quest was shared with at least one party member.
     pub fn share_quest_with_party(
@@ -1974,7 +1184,7 @@ impl<P: WorldProvider> World<P> {
                 // Not in a party - send system message
                 events.push(WorldEvent::PartySystemMessage {
                     session_id: sharer_session_id,
-                    message: "You must be in a party to share quests.".to_string(),
+                    message: "请先加入队伍再分享任务。".to_string(),
                 });
                 return false;
             }
@@ -2000,10 +1210,10 @@ impl<P: WorldProvider> World<P> {
             .collect();
 
         // Check if the quest can be shared
-        if !self.can_quest_be_shared(quest_id) {
+        if !self.can_quest_be_shared(quest_id) || !self.players[&sharer_session_id].quests.contains_key(&QuestId(quest_id)) {
             events.push(WorldEvent::PartySystemMessage {
                 session_id: sharer_session_id,
-                message: "This quest cannot be shared.".to_string(),
+                message: "这个任务无法分享。".to_string(),
             });
             return false;
         }
@@ -2024,7 +1234,7 @@ impl<P: WorldProvider> World<P> {
         if !shared_with_anyone {
             events.push(WorldEvent::PartySystemMessage {
                 session_id: sharer_session_id,
-                message: "Quest could not be shared with anyone.".to_string(),
+                message: "附近没有可以接取该任务的队友。".to_string(),
             });
         }
 
@@ -2038,17 +1248,12 @@ impl<P: WorldProvider> World<P> {
             None => return false,
         };
 
-        // Don't allow sharing of certain quest types
-        match quest_info.quest_type {
-            QuestType::STORY | QuestType::DAILY | QuestType::WEEKLY => false,
-            QuestType::HIDDEN | QuestType::ACCOUNT => false,
-            _ => true,
-        }
+        matches!(quest_info.quest_type, QuestType::GENERAL | QuestType::STORY)
     }
 
     /// Check if a player can accept a shared quest (meets requirements)
     /// Mirrors C# QuestInfo.CanAccept behavior
-    fn can_player_accept_quest(&self, session_id: SessionId, quest_id: i32) -> bool {
+    pub(crate) fn can_player_accept_quest(&self, session_id: SessionId, quest_id: i32) -> bool {
         let player = match self.players.get(&session_id) {
             Some(p) => p,
             None => return false,
@@ -2083,16 +1288,18 @@ impl<P: WorldProvider> World<P> {
         //      tempInfo = Envir.QuestInfoList.FirstOrDefault(d => d.Index == tempInfo.RequiredQuest);
         // }
         let mut required = quest_info.required_quest;
-        while required != 0 {
+        for _ in 0..=self.provider.quest_infos().len() {
+            if required == 0 {break;}
             if !player.completed_quests.contains(&required) {
                 return false;
             }
             required = match self.provider.get_quest_info(required) {
                 Some(q) => q.required_quest,
-                None => 0, // End of chain if quest not found
+                None => return false,
             };
         }
 
+        if required!=0{return false;}
         // Check class requirements
         // C#: switch (player.Class) { case MirClass.Warrior: if (!RequiredClass.HasFlag(RequiredClass.Warrior)) return false; ... }
         let class_bit = match player.job {
@@ -2115,33 +1322,7 @@ impl<P: WorldProvider> World<P> {
             .unwrap_or_default()
     }
 
-    /// Check if a quest is completed for a player (without removing it).
-    /// Returns (is_completed, quest_progress) if quest exists and is completed.
-    pub fn check_quest_completion(
-        &self,
-        session_id: SessionId,
-        quest_id: i32,
-        now_ms: i64,
-    ) -> Option<(bool, QuestProgress)> {
-        let quest_info = self.provider.get_quest_info(quest_id)?;
-        let player = self.players.get(&session_id)?;
-        let quest_id_typed = QuestId(quest_id);
-        let progress = player.quests.get(&quest_id_typed)?;
-
-        let item_infos = self.provider.item_infos();
-        let mut progress_clone = progress.clone();
-        let is_completed = progress_clone.check_completed(quest_info, item_infos, now_ms) && progress_clone.completed();
-        
-        if is_completed {
-            Some((true, progress_clone))
-        } else {
-            None
-        }
-    }
-
-    /// Return a cloned list of active quest progresses for the given player
-    /// session. This mirrors the CurrentQuests list used by the C# server
-    /// when sending S.ChangeQuest(QuestState.Add) during StartGameSuccess.
+    /// 当前人物的任务快照，用于登录同步。
     pub fn quests_for_player(&self, session_id: SessionId) -> Vec<QuestProgress> {
         self.players
             .get(&session_id)
@@ -2149,164 +1330,7 @@ impl<P: WorldProvider> World<P> {
             .unwrap_or_default()
     }
 
-    /// Apply a monster kill event to all active quests for this player that
-    /// still need kills of the given monster. This mirrors the C#
-    /// PlayerObject.CheckNeedQuestKill behaviour, but only mutates the
-    /// in-memory QuestProgress (counts and task list) and does not send any
-    /// network packets or grant rewards.
-    pub fn apply_quest_kill_for_player(
-        &mut self,
-        session_id: SessionId,
-        monster_index: i32,
-    ) -> bool {
-        // Snapshot the current quest IDs for this player so we can safely
-        // mutate quests in-place without holding long-lived borrows.
-        let quest_ids: Vec<QuestId> = match self.players.get(&session_id) {
-            Some(p) => p.quests.keys().cloned().collect(),
-            None => return false,
-        };
-
-        if quest_ids.is_empty() {
-            return false;
-        }
-
-        // Clone item infos once so QuestProgress::update_tasks can generate
-        // the client-facing task strings without borrowing from self.
-        let item_infos: Vec<ItemInfoData> = self.provider.item_infos().to_vec();
-
-        let mut any_updated = false;
-
-        for qid in quest_ids {
-            // Clone QuestInfo so we don't borrow self.provider during the
-            // mutation of self.players.
-            let info = match self.provider.get_quest_info(qid.0) {
-                Some(i) => i.clone(),
-                None => continue,
-            };
-
-            let player = match self.players.get_mut(&session_id) {
-                Some(p) => p,
-                None => break,
-            };
-
-            let progress = match player.quests.get_mut(&qid) {
-                Some(p) => p,
-                None => continue,
-            };
-
-            if !progress.need_kill(monster_index) {
-                continue;
-            }
-
-            progress.process_kill(monster_index);
-            progress.update_tasks(&info, &item_infos);
-            any_updated = true;
-        }
-
-        any_updated
-    }
-
-    /// Recompute item-based quest progress for any active quests on this
-    /// player that still require the given item. This corresponds to the core
-    /// of C# PlayerObject.CheckNeedQuestItem, but operates over the main
-    /// inventory only and does not implement a separate quest inventory.
-    pub fn apply_quest_item_for_player(
-        &mut self,
-        session_id: SessionId,
-        item_index: i32,
-    ) -> bool {
-        // Snapshot quest IDs and a copy of the player's inventory slots so we
-        // can call QuestProgress::process_item without borrowing self.
-        let (quest_ids, inventory_slots) = match self.players.get(&session_id) {
-            Some(p) => (p.quests.keys().cloned().collect::<Vec<_>>(), p.inventory.slots.clone()),
-            None => return false,
-        };
-
-        if quest_ids.is_empty() {
-            return false;
-        }
-
-        let item_infos: Vec<ItemInfoData> = self.provider.item_infos().to_vec();
-        let mut any_updated = false;
-
-        for qid in quest_ids {
-            let info = match self.provider.get_quest_info(qid.0) {
-                Some(i) => i.clone(),
-                None => continue,
-            };
-
-            let player = match self.players.get_mut(&session_id) {
-                Some(p) => p,
-                None => break,
-            };
-
-            let progress = match player.quests.get_mut(&qid) {
-                Some(p) => p,
-                None => continue,
-            };
-
-            if !progress.need_item(item_index) {
-                continue;
-            }
-
-            progress.process_item(&inventory_slots);
-            progress.update_tasks(&info, &item_infos);
-            any_updated = true;
-        }
-
-        any_updated
-    }
-
-    /// Apply a flag change to any active quests that watch the given flag
-    /// number. The caller must supply the up-to-date flag array for the
-    /// player, matching the semantics of C# QuestProgressInfo.ProcessFlag.
-    pub fn apply_quest_flag_for_player(
-        &mut self,
-        session_id: SessionId,
-        flag_number: i32,
-        flags: &[bool],
-    ) -> bool {
-        let quest_ids: Vec<QuestId> = match self.players.get(&session_id) {
-            Some(p) => p.quests.keys().cloned().collect(),
-            None => return false,
-        };
-
-        if quest_ids.is_empty() {
-            return false;
-        }
-
-        let item_infos: Vec<ItemInfoData> = self.provider.item_infos().to_vec();
-        let mut any_updated = false;
-
-        for qid in quest_ids {
-            let info = match self.provider.get_quest_info(qid.0) {
-                Some(i) => i.clone(),
-                None => continue,
-            };
-
-            let player = match self.players.get_mut(&session_id) {
-                Some(p) => p,
-                None => break,
-            };
-
-            let progress = match player.quests.get_mut(&qid) {
-                Some(p) => p,
-                None => continue,
-            };
-
-            if !progress.need_flag(flag_number) {
-                continue;
-            }
-
-            progress.process_flag(flags);
-            progress.update_tasks(&info, &item_infos);
-            any_updated = true;
-        }
-
-        any_updated
-    }
-
-    fn recompute_player_passives_for_session(&mut self, session_id: SessionId) {
+    pub(super) fn recompute_player_passives_for_session(&mut self, session_id: SessionId) {
         if let Some(player) = self.players.get_mut(&session_id) {
             player.stats.passives.clear();
 
@@ -2389,7 +1413,7 @@ impl<P: WorldProvider> World<P> {
     ) {
         use crate::world::magic::level_up_magic_simple;
 
-        let (new_level, new_exp, delay) = {
+        let (old_level, new_level, new_exp, delay) = {
             let player = match self.players.get_mut(&session_id) {
                 Some(p) => p,
                 None => return,
@@ -2408,6 +1432,7 @@ impl<P: WorldProvider> World<P> {
             let player_level = player.level;
             let skill_mult = player.stats.total.get(Stat::SkillGainMultiplier);
 
+            let old_level=magic.level;
             let changed = level_up_magic_simple(info, magic, player_level, skill_mult);
             if !changed {
                 return;
@@ -2421,23 +1446,17 @@ impl<P: WorldProvider> World<P> {
             let delay: i64 = info.delay_base as i64
                 - (new_level as i64 * info.delay_reduction as i64);
 
-            (new_level, new_exp, delay)
+            (old_level,new_level, new_exp, delay.max(0))
         };
 
+        // 对应 HumanObject.LevelMagic。熟练度改变不会重置施法冷却。
+        if old_level!=new_level {
+            self.recompute_player_passives_for_session(session_id);
+            events.push(WorldEvent::MagicDelay {session_id,spell_id:spell,delay});
+        }
         events.push(WorldEvent::MagicLeveled {
-            session_id,
-            spell_id: spell,
-            level: new_level,
-            experience: new_exp,
+            session_id,spell_id:spell,level:new_level,experience:new_exp,
         });
-
-        events.push(WorldEvent::MagicDelay {
-            session_id,
-            spell_id: spell,
-            delay,
-        });
-
-        self.recompute_player_passives_for_session(session_id);
     }
 
     /// Apply the post-teleport effects for the wizard Teleport spell once a
@@ -2556,7 +1575,8 @@ impl<P: WorldProvider> World<P> {
             None => return,
         };
 
-        magic.cast_time = now;
+        // 时间零点也可能发生首次施法。零只表示未施放。
+        magic.cast_time = now.max(1);
     }
 
     /// Increment a player's experience and apply any resulting level-ups using
@@ -2638,6 +1658,7 @@ impl<P: WorldProvider> World<P> {
             }
         }
 
+        self.train_pets(session_id,amount,events);
         leveled
     }
 
@@ -3139,224 +2160,6 @@ impl<P: WorldProvider> World<P> {
         self.players.get(&session_id).map(|p| p.trade_gold)
     }
 
-    pub fn set_trade_partner_pair(&mut self, a: SessionId, b: SessionId) -> bool {
-        if a == b {
-            return false;
-        }
-        let (exists_a, exists_b) = (self.players.contains_key(&a), self.players.contains_key(&b));
-        if !exists_a || !exists_b {
-            return false;
-        }
-
-        if let Some(p) = self.players.get_mut(&a) {
-            p.trade_partner = Some(b);
-            p.trade_gold = 0;
-            p.trade_locked = false;
-        }
-        if let Some(p) = self.players.get_mut(&b) {
-            p.trade_partner = Some(a);
-            p.trade_gold = 0;
-            p.trade_locked = false;
-        }
-        true
-    }
-
-    pub fn clear_trade_session(&mut self, session_id: SessionId) {
-        let partner = match self.players.get(&session_id) {
-            Some(p) => p.trade_partner,
-            None => return,
-        };
-
-        if let Some(p) = self.players.get_mut(&session_id) {
-            p.trade_partner = None;
-            p.trade_gold = 0;
-            p.trade_locked = false;
-        }
-
-        if let Some(partner_id) = partner {
-            if let Some(p) = self.players.get_mut(&partner_id) {
-                p.trade_partner = None;
-                p.trade_gold = 0;
-                p.trade_locked = false;
-            }
-        }
-    }
-
-    pub fn add_trade_gold(&mut self, session_id: SessionId, amount: u32) -> Option<u32> {
-        let p = self.players.get_mut(&session_id)?;
-        let new = p.trade_gold.saturating_add(amount);
-        p.trade_gold = new;
-        Some(new)
-    }
-
-    pub fn set_trade_locked(&mut self, session_id: SessionId, locked: bool) {
-        if let Some(p) = self.players.get_mut(&session_id) {
-            p.trade_locked = locked;
-        }
-    }
-
-    /// Clear the trade_locked flag for the given session and its trade
-    /// partner (if any). This mirrors the C# TradeUnlock behaviour for the
-    /// lock state only; item and gold rollback are handled separately.
-    pub fn trade_unlock(&mut self, session_id: SessionId) {
-        let partner = match self.players.get(&session_id) {
-            Some(p) => p.trade_partner,
-            None => return,
-        };
-
-        self.set_trade_locked(session_id, false);
-
-        if let Some(partner_id) = partner {
-            self.set_trade_locked(partner_id, false);
-        }
-    }
-
-    /// Mirror C# HumanObject.CanGainItems for trade: check whether `dst_session_id`
-    /// can accept all items currently offered in `src_session_id`'s trade grid.
-    /// This uses the same free-space + stack-offset heuristic as the C# code,
-    /// based on StackSize and existing stacks, without mutating any state.
-    pub fn can_gain_items_from_trade(
-        &self,
-        dst_session_id: SessionId,
-        src_session_id: SessionId,
-    ) -> bool {
-        let dst = match self.players.get(&dst_session_id) {
-            Some(p) => p,
-            None => return false,
-        };
-
-        let src = match self.players.get(&src_session_id) {
-            Some(p) => p,
-            None => return false,
-        };
-
-        let items: Vec<&UserItemData> = src.trade.iter().filter_map(|o| o.as_ref()).collect();
-        let item_count = items.len();
-        if item_count == 0 {
-            return true;
-        }
-
-        let mut stack_offset: u16 = 0;
-
-        for item in items {
-            let info = match self.provider.get_item_info(item.item_index) {
-                Some(i) => i,
-                None => continue,
-            };
-
-            if info.stack_size > 1 {
-                let count = item.count;
-
-                for bag_slot in &dst.inventory.slots {
-                    let bag_item = match bag_slot.as_ref() {
-                        Some(b) => b,
-                        None => continue,
-                    };
-
-                    if bag_item.item_index != item.item_index {
-                        continue;
-                    }
-
-                    let bag_count = bag_item.count as u32;
-                    let incoming = count as u32;
-
-                    if bag_count + incoming > info.stack_size as u32 {
-                        stack_offset = stack_offset.saturating_add(1);
-                    }
-
-                    break;
-                }
-            }
-        }
-
-        let free_space = dst
-            .inventory
-            .slots
-            .iter()
-            .filter(|s| s.is_none())
-            .count();
-
-        let needed = item_count.saturating_add(stack_offset as usize);
-        free_space >= needed
-    }
-
-    /// Internal helper: take and clear all items from the trade grid for the
-    /// given session, returning them as a Vec.
-    fn take_trade_items_for_player(&mut self, session_id: SessionId) -> Vec<UserItemData> {
-        if let Some(player) = self.players.get_mut(&session_id) {
-            let mut out = Vec::new();
-            for slot in &mut player.trade {
-                if let Some(item) = slot.take() {
-                    out.push(item);
-                }
-            }
-            out
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// Internal helper: give a list of items to the specified player by
-    /// choosing inventory slots using the same rules as AddItem/pickup
-    /// (potion/amulet belts first, then main bag), pushing PlayerGainedItem
-    /// events for each successfully stored item.
-    fn give_items_to_player_from_trade(
-        &mut self,
-        dst_session_id: SessionId,
-        items: Vec<UserItemData>,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        if items.is_empty() {
-            return;
-        }
-
-        let player = match self.players.get_mut(&dst_session_id) {
-            Some(p) => p,
-            None => return,
-        };
-
-        for item in items {
-            let info = match self.provider.get_item_info(item.item_index) {
-                Some(i) => i,
-                None => continue,
-            };
-
-            if let Some(slot) = Self::pickup_slot_for_item(player, info) {
-                player.inventory.slots[slot] = Some(item.clone());
-
-                events.push(WorldEvent::PlayerGainedItem {
-                    session_id: dst_session_id,
-                    item: item.clone(),
-                });
-            } else {
-                // Should not happen if callers validated capacity ahead of
-                // time, but avoid panicking in release builds.
-                tracing::debug!(
-                    "give_items_to_player_from_trade: no free slot for item_index={} dst_session_id={}",
-                    item.item_index,
-                    dst_session_id
-                );
-            }
-        }
-    }
-
-    /// Move all items from each player's trade grid into the other player's
-    /// inventory, pushing PlayerGainedItem events for the recipients. This
-    /// assumes callers have already validated capacity via
-    /// `can_gain_items_from_trade` for both directions.
-    pub fn apply_trade_items_for_pair(
-        &mut self,
-        a_session_id: SessionId,
-        b_session_id: SessionId,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        let a_items = self.take_trade_items_for_player(a_session_id);
-        let b_items = self.take_trade_items_for_player(b_session_id);
-
-        self.give_items_to_player_from_trade(b_session_id, a_items, events);
-        self.give_items_to_player_from_trade(a_session_id, b_items, events);
-    }
-
     /// Roll back all items currently present in a player's trade grid back to
     /// their own inventory where possible. When the inventory is full and no
     /// suitable slot can be found, any remaining items are dropped on the
@@ -3463,57 +2266,6 @@ impl<P: WorldProvider> World<P> {
         Some(members)
     }
 
-    /// Helper for MovementInfo.NeedHole: returns true if the given map cell
-    /// has a "hole" spell (DigOutZombie or DigOutArmadillo) recorded in the
-    /// map_spells occupancy, approximating C# Cell.Objects SpellObject check.
-    pub(crate) fn cell_has_hole_spell(&self, map_index: i32, x: i32, y: i32) -> bool {
-        if let Some(map_spells) = self.map_spells.get(&map_index) {
-            if let Some(spells) = map_spells.get(&(x, y)) {
-                return spells.iter().any(|&s| {
-                    s == Spell::DigOutZombie as u8 || s == Spell::DigOutArmadillo as u8
-                });
-            }
-        }
-        false
-    }
-
-    pub(crate) fn cell_has_spell(&self, map_index: i32, x: i32, y: i32, spell_id: u8) -> bool {
-        if let Some(map_spells) = self.map_spells.get(&map_index) {
-            if let Some(spells) = map_spells.get(&(x, y)) {
-                return spells.contains(&spell_id);
-            }
-        }
-        false
-    }
-
-    pub(crate) fn add_map_spell(&mut self, map_index: i32, x: i32, y: i32, spell_id: u8) {
-        let map_spells = self
-            .map_spells
-            .entry(map_index)
-            .or_insert_with(HashMap::new);
-        let entry = map_spells
-            .entry((x, y))
-            .or_insert_with(Vec::new);
-        if !entry.contains(&spell_id) {
-            entry.push(spell_id);
-        }
-    }
-
-    pub(crate) fn remove_map_spell(&mut self, map_index: i32, x: i32, y: i32, spell_id: u8) {
-        if let Some(map_spells) = self.map_spells.get_mut(&map_index) {
-            if let Some(spells) = map_spells.get_mut(&(x, y)) {
-                if let Some(pos) = spells.iter().position(|&s| s == spell_id) {
-                    spells.remove(pos);
-                }
-                if spells.is_empty() {
-                    map_spells.remove(&(x, y));
-                }
-            }
-            if map_spells.is_empty() {
-                self.map_spells.remove(&map_index);
-            }
-        }
-    }
 
     /// Create a new guild with the given name if no existing guild uses the
     /// same name (case-insensitive). Returns a cloned GuildInfo on success.
@@ -4138,6 +2890,10 @@ impl<P: WorldProvider> World<P> {
     /// - All other items prefer the main bag region first (slots at or above
     ///   BeltSize), only falling back to belt slots when the bag is full.
     fn pickup_slot_for_item(player: &PlayerState, info: &ItemInfoData) -> Option<usize> {
+        Self::pickup_slot_for_inventory(&player.inventory,info)
+    }
+
+    pub(crate) fn pickup_slot_for_inventory(inventory:&crate::item::Inventory,info:&ItemInfoData)->Option<usize>{
         // Item type numeric values mirrored from C# ItemType enum.
         const ITEM_TYPE_AMULET: u8 = 8;
         const ITEM_TYPE_POTION: u8 = 13;
@@ -4156,7 +2912,7 @@ impl<P: WorldProvider> World<P> {
         const AMULET_BELT_MAX: usize = 6; // exclusive
         const BELT_SIZE: usize = 6;
 
-        let slots = &player.inventory.slots;
+        let slots = &inventory.slots;
 
         let is_quick_potion_scroll_or_script = info.item_type == ITEM_TYPE_POTION
             || info.item_type == ITEM_TYPE_SCROLL
@@ -4197,7 +2953,8 @@ impl<P: WorldProvider> World<P> {
         None
     }
 
-    pub(crate) fn get_or_load_map(&self, map_index: i32) -> Option<map::Map> {
+    /// 地图只读。走一步、处理一次怪物 AI 或再次登录都只增加引用计数。
+    pub fn get_or_load_map(&self, map_index: i32) -> Option<Arc<map::Map>> {
         let mut maps = self.maps.lock().unwrap();
         if let Some(m) = maps.get(&map_index) {
             return Some(m.clone());
@@ -4205,7 +2962,7 @@ impl<P: WorldProvider> World<P> {
 
         let info = self.provider.get_map_info(map_index)?.clone();
         let map_dir = &self.config.map_path;
-        let m = map::load_map_from_file(info, map_dir.as_path()).ok()?;
+        let m = Arc::new(map::load_map_from_file(info, map_dir.as_path()).ok()?);
         maps.insert(map_index, m.clone());
         Some(m)
     }
@@ -4222,7 +2979,8 @@ impl<P: WorldProvider> World<P> {
             .occupancy
             .get(&map_index)
             .and_then(|m| m.get(&(x, y)))
-            .map_or(false, |cell| !cell.players.is_empty() || !cell.monsters.is_empty());
+            .is_some_and(|cell| !cell.monsters.is_empty() || cell.players.iter().any(|id|
+                self.players.get(id).is_some_and(|p|!p.dead)));
 
         if blocked_by_occupancy {
             return true;
@@ -4230,10 +2988,7 @@ impl<P: WorldProvider> World<P> {
 
         // Treat NPC tiles as blocking, matching the legacy C# behaviour where
         // Cell.Objects contains NPC objects with Blocking=true.
-        self.provider
-            .npc_infos()
-            .iter()
-            .any(|n| n.map_index == map_index && n.location_x == x && n.location_y == y)
+        self.npc_index.blocked(self.provider.npc_infos(),(map_index,x,y))
     }
 
     pub(crate) fn add_player_to_occupancy(
@@ -4264,329 +3019,6 @@ impl<P: WorldProvider> World<P> {
                     map.remove(&(x, y));
                 }
             }
-        }
-    }
-
-    pub fn spawn_pet_for_player(
-        &mut self,
-        session_id: SessionId,
-        pet_kind: PetKind,
-    ) -> Option<u64> {
-        tracing::debug!(
-            "spawn_pet_for_player: session_id={} pet_kind={:?} entering",
-            session_id,
-            pet_kind
-        );
-
-        let (map_index, x, y, direction, job) = {
-            let player = self.players.get(&session_id)?;
-            (
-                player.map_index,
-                player.x,
-                player.y,
-                player.direction,
-                player.job,
-            )
-        };
-
-        tracing::debug!(
-            "spawn_pet_for_player: session_id={} job={:?} map={} pos=({}, {})",
-            session_id,
-            job,
-            map_index,
-            x,
-            y
-        );
-
-        if job != Job::Taoist {
-            tracing::debug!(
-                "spawn_pet_for_player: session_id={} job={:?} is not Taoist, aborting",
-                session_id,
-                job
-            );
-            return None;
-        }
-
-        let template = match pet_template(pet_kind) {
-            Some(t) => t,
-            None => {
-                tracing::debug!(
-                    "spawn_pet_for_player: session_id={} no PetTemplate for kind {:?}",
-                    session_id,
-                    pet_kind
-                );
-                return None;
-            }
-        };
-
-        tracing::debug!(
-            "spawn_pet_for_player: session_id={} template_monster_index={} max_per_owner={}",
-            session_id,
-            template.monster_index,
-            template.max_count_per_owner
-        );
-
-        let mut total_pets: usize = 0;
-        let mut pets_of_kind: usize = 0;
-
-        for monsters in self.monsters.values() {
-            for m in monsters {
-                if !m.is_pet || m.owner_session_id != Some(session_id) {
-                    continue;
-                }
-
-                // Match C# summoning behaviour: dead pets do not count towards
-                // summon limits and can be re-summoned.
-                if m.dead || m.hp <= 0 {
-                    continue;
-                }
-
-                total_pets = total_pets.saturating_add(1);
-
-                if m.pet_kind == Some(pet_kind) {
-                    pets_of_kind = pets_of_kind.saturating_add(1);
-                }
-            }
-        }
-
-        const MAX_MONSTER_PETS_PER_OWNER: usize = 2;
-        if total_pets >= MAX_MONSTER_PETS_PER_OWNER {
-            tracing::debug!(
-                "spawn_pet_for_player: session_id={} total_pets {} reached MAX_MONSTER_PETS_PER_OWNER {}",
-                session_id,
-                total_pets,
-                MAX_MONSTER_PETS_PER_OWNER
-            );
-            return None;
-        }
-
-        if pets_of_kind >= template.max_count_per_owner as usize {
-            tracing::debug!(
-                "spawn_pet_for_player: session_id={} pets_of_kind {} reached max_count_per_owner {}",
-                session_id,
-                pets_of_kind,
-                template.max_count_per_owner
-            );
-            return None;
-        }
-
-        let (monster_index, info) = if template.monster_index > 0 {
-            if let Some(i) = self.provider.get_monster_info(template.monster_index) {
-                (template.monster_index, i)
-            } else if let Some(i) = self
-                .provider
-                .get_monster_info_by_name(template.monster_name)
-            {
-                (i.index, i)
-            } else {
-                tracing::debug!(
-                    "spawn_pet_for_player: session_id={} could not resolve MonsterInfo for kind {:?} (index={} name={})",
-                    session_id,
-                    pet_kind,
-                    template.monster_index,
-                    template.monster_name
-                );
-                return None;
-            }
-        } else {
-            let info = match self
-                .provider
-                .get_monster_info_by_name(template.monster_name)
-            {
-                Some(i) => i,
-                None => {
-                    tracing::debug!(
-                        "spawn_pet_for_player: session_id={} could not resolve MonsterInfo by name '{}' for kind {:?}",
-                        session_id,
-                        template.monster_name,
-                        pet_kind
-                    );
-                    return None;
-                }
-            };
-            (info.index, info)
-        };
-
-        tracing::debug!(
-            "spawn_pet_for_player: session_id={} using monster_index={} name={} for pet_kind={:?}",
-            session_id,
-            monster_index,
-            info.name,
-            pet_kind
-        );
-
-        self.next_monster_id = self.next_monster_id.wrapping_add(1);
-        let hp = info.stats.get(Stat::HP).max(1);
-
-        let instance = MonsterInstance {
-            id: self.next_monster_id,
-            monster_index,
-            map_index,
-            x,
-            y,
-            home_x: x,
-            home_y: y,
-            direction,
-            hp,
-            is_pet: true,
-            owner_session_id: Some(session_id),
-            pet_kind: Some(pet_kind),
-            respawn_index: 0,
-            ai_state: MonsterAiState::Idle,
-            target_session_id: None,
-            next_move_time_ms: 0,
-            next_attack_time_ms: 0,
-            search_time_ms: 0,
-            roam_time_ms: 0,
-            route_index: 0,
-            route_wait_until_ms: 0,
-            alone: false,
-            alone_time_ms: 0,
-            shock_time_ms: 0,
-            rage_time_ms: 0,
-            hallucination_time_ms: 0,
-            buff_stats: Stats::default(),
-            buffs: Vec::new(),
-            special_mode: false,
-            special_mode_until_ms: 0,
-            special_mode_action_time_ms: 0,
-            dead: false,
-            dead_until_ms: 0,
-            tame_until_ms: 0,
-            poisons: Vec::new(),
-            current_poison_mask: 0,
-        };
-
-        self.add_monster_to_occupancy(instance.id, map_index, instance.x, instance.y);
-
-        let monsters = self.monsters.entry(map_index).or_default();
-        monsters.push(instance);
-
-        if let Some(player) = self.players.get_mut(&session_id) {
-            player.main_pet_id = Some(self.next_monster_id);
-        }
-
-        tracing::debug!(
-            "spawn_pet_for_player: session_id={} spawned pet_id={} monster_index={} map={} pos=({}, {})",
-            session_id,
-            self.next_monster_id,
-            monster_index,
-            map_index,
-            x,
-            y
-        );
-
-        Some(self.next_monster_id)
-    }
-
-    pub fn recall_pet_for_player(
-        &mut self,
-        session_id: SessionId,
-        pet_kind: PetKind,
-        events: &mut Vec<WorldEvent>,
-    ) -> bool {
-        tracing::debug!(
-            "recall_pet_for_player: session_id={} pet_kind={:?} entering",
-            session_id,
-            pet_kind
-        );
-
-        let (player_map, player_x, player_y) = match self.players.get(&session_id) {
-            Some(p) => (p.map_index, p.x, p.y),
-            None => {
-                tracing::debug!(
-                    "recall_pet_for_player: session_id={} pet_kind={:?} no player found",
-                    session_id,
-                    pet_kind
-                );
-                return false;
-            }
-        };
-
-        let mut moved: Option<(u64, i32, i32, i32, u8)> = None;
-
-        'outer: for (map_index, monsters) in &mut self.monsters {
-            for m in monsters.iter_mut() {
-                if !m.is_pet || m.owner_session_id != Some(session_id) {
-                    continue;
-                }
-                if m.pet_kind != Some(pet_kind) {
-                    continue;
-                }
-                // Match C# Summon* behaviour: only recall a living pet.
-                if m.dead || m.hp <= 0 {
-                    continue;
-                }
-
-                let old_map = *map_index;
-                let old_x = m.x;
-                let old_y = m.y;
-
-                if old_map == player_map && old_x == player_x && old_y == player_y {
-                    tracing::debug!(
-                        "recall_pet_for_player: session_id={} pet_kind={:?} pet_id={} already at player location (map={} x={} y={})",
-                        session_id,
-                        pet_kind,
-                        m.id,
-                        player_map,
-                        player_x,
-                        player_y
-                    );
-                    return true;
-                }
-
-                tracing::debug!(
-                    "recall_pet_for_player: session_id={} pet_kind={:?} moving pet_id={} from map={} pos=({}, {}) to map={} pos=({}, {})",
-                    session_id,
-                    pet_kind,
-                    m.id,
-                    old_map,
-                    old_x,
-                    old_y,
-                    player_map,
-                    player_x,
-                    player_y
-                );
-
-                m.map_index = player_map;
-                m.x = player_x;
-                m.y = player_y;
-
-                moved = Some((m.id, old_map, old_x, old_y, m.direction));
-                break 'outer;
-            }
-        }
-
-        if let Some((id, old_map, old_x, old_y, direction)) = moved {
-            self.remove_monster_from_occupancy(id, old_map, old_x, old_y);
-            self.add_monster_to_occupancy(id, player_map, player_x, player_y);
-
-            events.push(WorldEvent::ObjectLocation {
-                object_id: id,
-                map_index: player_map,
-                x: player_x,
-                y: player_y,
-                direction,
-            });
-
-            tracing::debug!(
-                "recall_pet_for_player: session_id={} pet_kind={:?} completed recall for pet_id={} to map={} pos=({}, {})",
-                session_id,
-                pet_kind,
-                id,
-                player_map,
-                player_x,
-                player_y
-            );
-
-            true
-        } else {
-            tracing::debug!(
-                "recall_pet_for_player: session_id={} pet_kind={:?} no matching pet found",
-                session_id,
-                pet_kind
-            );
-            false
         }
     }
 
@@ -4720,7 +3152,14 @@ impl<P: WorldProvider> World<P> {
             item,
             added_ms: self.time_ms,
         };
-        self.buyback.entry(key).or_default().push(entry);
+        let cfg=super::configs::goods_config();
+        if !cfg.on{return}
+        let rows=self.buyback.entry(key).or_default();
+        let life=i64::from(cfg.buy_back_time)*60_000;
+        rows.retain(|e|self.time_ms.saturating_sub(e.added_ms)<life);
+        rows.push(entry);
+        let cap=cfg.buy_back_max_stored as usize;
+        if cap>0 && rows.len()>cap{rows.drain(..rows.len()-cap);}
     }
 
     /// Get a cloned list of BuyBack items for a player at a specific NPC on
@@ -4736,7 +3175,10 @@ impl<P: WorldProvider> World<P> {
         self
             .buyback
             .get(&key)
-            .map(|v| v.iter().map(|e| e.item.clone()).collect())
+            .map(|v| {
+                let life=i64::from(super::configs::goods_config().buy_back_time)*60_000;
+                v.iter().filter(|e|self.time_ms.saturating_sub(e.added_ms)<life).map(|e|e.item.clone()).collect()
+            })
             .unwrap_or_default()
     }
 
@@ -4812,6 +3254,17 @@ impl<P: WorldProvider> World<P> {
     /// longer block movement. Any pets owned by this session are also
     /// despawned so they do not linger without an owner.
     pub fn remove_player_from_world(&mut self, session_id: SessionId) {
+        self.buyback.retain(|(sid,_,_),_|*sid!=session_id);
+        // 返回角色列表后同一连接可立即切换角色，延时事件不能继承给新角色。
+        self.forget_poison_owner(session_id);
+        self.strikes.forget(session_id);
+        self.support.forget(session_id);
+        self.pending_magic_hits.retain(|hit| hit.attacker_session_id != session_id);
+        for wall in &mut self.fire_walls {
+            if wall.caster_session_id == session_id {
+                wall.expire_time_ms = self.time_ms.saturating_sub(1);
+            }
+        }
         // Despawn all pets owned by this session across all maps before
         // removing the player itself.
         self.remove_all_pets_for_session(session_id);
@@ -4861,6 +3314,12 @@ impl<P: WorldProvider> World<P> {
                 experience,
                 magics,
             } => {
+                if !crystal_game_model::classic::playable(job.as_u8(), gender) || direction >= 8 {
+                    return events;
+                }
+                let magics = magics.into_iter()
+                    .filter(|m| crystal_game_model::classic::owns_skill(job.as_u8(), m.spell))
+                    .collect();
                 self.remove_all_pets_for_session(session_id);
                 // Remove any existing occupancy entry for this session, then
                 // upsert the player and re-add occupancy using a separate
@@ -4897,202 +3356,31 @@ impl<P: WorldProvider> World<P> {
                 // inside update_ranking_for_session.
                 self.update_ranking_for_session(sid);
             }
-            WorldCommand::Turn {
-                session_id,
-                direction,
-            } => {
-                let map_index = self.players.get(&session_id).map(|p| p.map_index);
-                if let Some(map_index) = map_index {
-                    let map = self.get_or_load_map(map_index);
-                    if let Some(mut p) = self.players.remove(&session_id) {
-                        self.apply_step(&mut p, map, direction, 0);
-                        events.push(WorldEvent::UserLocation {
-                            session_id: p.session_id,
-                            map_index: p.map_index,
-                            x: p.x,
-                            y: p.y,
-                            direction: p.direction,
-                        });
-                        self.players.insert(session_id, p);
-                    }
-                }
+            WorldCommand::Turn { session_id, direction } => {
+                self.move_player(session_id, direction, 0, &mut events);
             }
-            WorldCommand::Walk {
-                session_id,
-                direction,
-            } => {
-                // Mirror C# HumanObject.Walk/Run semantics: moving while under
-                // skill-based invisibility (Hiding/MoonLight/DarkBody) cancels
-                // those buffs immediately and breaks Hidden state.
-                self.remove_invisibility_buffs_on_move(session_id, &mut events);
-
-                let now_ms = self.time_ms;
-                let (map_index, x, y, dir, blocked) = match self.players.get(&session_id) {
-                    Some(p) => {
-                        let poisoned = p.current_poison_mask;
-                        let blocked = p.dead
-                            || (p.next_action_time_ms != 0 && now_ms < p.next_action_time_ms)
-                            || p.in_trap_rock
-                            || (poisoned & (crate::world::types::PoisonType::Paralysis as u16) != 0)
-                            || (poisoned & (crate::world::types::PoisonType::LRParalysis as u16) != 0)
-                            || (poisoned & (crate::world::types::PoisonType::Frozen as u16) != 0);
-                        (p.map_index, p.x, p.y, p.direction, blocked)
-                    }
-                    None => return events,
-                };
-
-                if blocked {
-                    events.push(WorldEvent::UserLocation {
-                        session_id,
-                        map_index,
-                        x,
-                        y,
-                        direction: dir,
-                    });
-                    return events;
-                }
-
-                let map_index = self.players.get(&session_id).map(|p| p.map_index);
-                if let Some(map_index) = map_index {
-                    let map = self.get_or_load_map(map_index);
-                    if let Some(mut p) = self.players.remove(&session_id) {
-                        let old_x = p.x;
-                        let old_y = p.y;
-                        self.apply_step(&mut p, map, direction, 1);
-                        self.check_map_movement(&mut p, &mut events);
-
-                        if p.x != old_x || p.y != old_y {
-                            let mut delay_ms: i64 = 600;
-                            if (p.current_poison_mask
-                                & (crate::world::types::PoisonType::Slow as u16))
-                                != 0
-                            {
-                                delay_ms = delay_ms.saturating_mul(2);
-                            }
-                            p.next_action_time_ms = now_ms.saturating_add(delay_ms);
-                        }
-
-                        events.push(WorldEvent::UserLocation {
-                            session_id: p.session_id,
-                            map_index: p.map_index,
-                            x: p.x,
-                            y: p.y,
-                            direction: p.direction,
-                        });
-                        self.players.insert(session_id, p);
-                    }
-                }
+            WorldCommand::Walk { session_id, direction } => {
+                self.move_player(session_id, direction, 1, &mut events);
             }
-            WorldCommand::Run {
-                session_id,
-                direction,
-            } => {
-                // As with Walk, any movement should break skill-based
-                // invisibility buffs so that players emerge from Hiding when
-                // they move.
-                self.remove_invisibility_buffs_on_move(session_id, &mut events);
-
-                let now_ms = self.time_ms;
-                let (map_index, x, y, dir, blocked) = match self.players.get(&session_id) {
-                    Some(p) => {
-                        let poisoned = p.current_poison_mask;
-                        let blocked = p.dead
-                            || (p.next_action_time_ms != 0 && now_ms < p.next_action_time_ms)
-                            || p.in_trap_rock
-                            || (poisoned & (crate::world::types::PoisonType::Paralysis as u16) != 0)
-                            || (poisoned & (crate::world::types::PoisonType::LRParalysis as u16) != 0)
-                            || (poisoned & (crate::world::types::PoisonType::Frozen as u16) != 0);
-                        (p.map_index, p.x, p.y, p.direction, blocked)
-                    }
-                    None => return events,
-                };
-
-                if blocked {
-                    events.push(WorldEvent::UserLocation {
-                        session_id,
-                        map_index,
-                        x,
-                        y,
-                        direction: dir,
-                    });
-                    return events;
-                }
-
-                let map_index = self.players.get(&session_id).map(|p| p.map_index);
-                if let Some(map_index) = map_index {
-                    let map = self.get_or_load_map(map_index);
-                    if let Some(mut p) = self.players.remove(&session_id) {
-                        let old_x = p.x;
-                        let old_y = p.y;
-                        self.apply_step(&mut p, map, direction, 2);
-                        self.check_map_movement(&mut p, &mut events);
-
-                        if p.x != old_x || p.y != old_y {
-                            let mut delay_ms: i64 = 600;
-                            if (p.current_poison_mask
-                                & (crate::world::types::PoisonType::Slow as u16))
-                                != 0
-                            {
-                                delay_ms = delay_ms.saturating_mul(2);
-                            }
-                            p.next_action_time_ms = now_ms.saturating_add(delay_ms);
-                        }
-
-                        events.push(WorldEvent::UserLocation {
-                            session_id: p.session_id,
-                            map_index: p.map_index,
-                            x: p.x,
-                            y: p.y,
-                            direction: p.direction,
-                        });
-                        self.players.insert(session_id, p);
-                    }
-                }
+            WorldCommand::Run { session_id, direction } => {
+                self.move_player(session_id, direction, 2, &mut events);
             }
-            WorldCommand::Attack {
-                session_id,
-                direction,
-                spell,
-            } => {
-                // Basic melee / attack-initiated skills do not carry an
-                // explicit target in the packet, so pass zeroed target
-                // information to the unified attack handler.
-                self.handle_attack_command(
-                    session_id,
-                    direction,
-                    spell,
-                    0,
-                    0,
-                    0,
-                    &mut events,
-                );
+            WorldCommand::Attack { session_id, direction, spell } => {
+                self.handle_attack_command(session_id, direction, spell, &mut events);
             }
-            WorldCommand::RangeAttack {
-                session_id,
-                direction,
-                target_id,
-                target_x,
-                target_y,
-            } => {
-                self.handle_range_attack_command(
-                    session_id,
-                    direction,
-                    target_id,
-                    target_x,
-                    target_y,
-                    &mut events,
-                );
-            }
+            // 保留旧协议 ID，1.76 不开放弓手的远程普通攻击。
+            WorldCommand::RangeAttack { .. } => {}
             WorldCommand::Magic {
                 session_id,
                 spell,
+                spell_target_lock,
                 direction,
                 target_id,
                 x,
                 y,
             } => {
                 self.handle_magic_command(
-                    session_id, spell, direction, target_id, x, y, &mut events,
+                    session_id, spell, direction, target_id, x, y, spell_target_lock, &mut events,
                 );
             }
             WorldCommand::DropGold {
@@ -5120,12 +3408,12 @@ impl<P: WorldProvider> World<P> {
                 let drop_count = if amount <= MAX_DROP_GOLD {
                     1
                 } else {
-                    (amount + MAX_DROP_GOLD - 1) / MAX_DROP_GOLD
+                    amount.div_ceil(MAX_DROP_GOLD)
                 };
 
                 for i in 0..drop_count {
                     let drop_amount = if i == drop_count - 1 {
-                        amount % MAX_DROP_GOLD
+                        amount - i * MAX_DROP_GOLD
                     } else {
                         MAX_DROP_GOLD
                     };
@@ -5269,9 +3557,7 @@ impl<P: WorldProvider> World<P> {
                         // Fresh dropped stack with a derived unique_id so it
                         // remains distinct from existing items, mirroring the
                         // spirit of C# Envir.CreateFreshItem.
-                        let map_item_id = self.next_map_item_id;
-                        let unique_id =
-                            ((session_id as u64) << 32) | (map_item_id & 0xFFFF_FFFF);
+                        let unique_id=crate::item::next_item_id();
                         let fresh = create_fresh_user_item(info, unique_id, count);
                         dropped_item = Some(fresh);
                     }
@@ -5400,8 +3686,7 @@ impl<P: WorldProvider> World<P> {
                                 } else {
                                     map_item.count
                                 };
-                                let unique_id =
-                                    ((session_id as u64) << 32) | (map_item.id & 0xFFFF_FFFF);
+                                let unique_id=crate::item::next_item_id();
                                 create_fresh_user_item(info, unique_id, count)
                             };
 
@@ -5417,7 +3702,9 @@ impl<P: WorldProvider> World<P> {
                                 None => return events,
                             };
 
-                            let placed = if let Some(player_state) =
+                            let placed = if info.item_type==34 {
+                                self.grant_quest_drop(session_id,info.index)
+                            } else if let Some(player_state) =
                                 self.players.get_mut(&session_id)
                             {
                                 if let Some(slot) =
@@ -5445,13 +3732,9 @@ impl<P: WorldProvider> World<P> {
                                     }
                                 }
 
-                                let _ =
-                                    self.apply_quest_item_for_player(session_id, info.index);
-
-                                events.push(WorldEvent::PlayerGainedItem {
-                                    session_id,
-                                    item: user_item,
-                                });
+                                if info.item_type!=34 {
+                                    events.push(WorldEvent::PlayerGainedItem {session_id,item:user_item});
+                                }
                                 events.push(WorldEvent::MapItemRemoved {
                                     object_id: map_item.id,
                                     map_index,
@@ -5463,66 +3746,17 @@ impl<P: WorldProvider> World<P> {
                     }
                 }
             }
-            WorldCommand::Teleport {
-                session_id,
-                map_index,
-                x,
-                y,
-            } => {
-                let map = match self.get_or_load_map(map_index) {
-                    Some(m) => m,
-                    None => return events,
-                };
-
-                if x < 0 || y < 0 {
+            WorldCommand::Teleport { session_id, map_index, x, y } => {
+                if self.teleport_target(session_id, map_index, Some((x,y))).is_none() {
                     return events;
                 }
-                let ux = x as u16;
-                let uy = y as u16;
-                if ux >= map.width || uy >= map.height || !map.is_walkable(ux, uy) {
-                    return events;
+                if let Some(player) = self.players.get_mut(&session_id) {
+                    let old = (player.map_index, player.x, player.y);
+                    player.map_index = map_index;
+                    player.x = x;
+                    player.y = y;
+                    self.finish_teleport(session_id,old,&mut events);
                 }
-
-                self.spawn_monsters_for_map(map_index, &map);
-
-                let (old_map, old_x, old_y, new_map, new_x, new_y, dir) = {
-                    let p = match self.players.get_mut(&session_id) {
-                        Some(p) => p,
-                        None => return events,
-                    };
-
-                    let was_trapped = p.in_trap_rock;
-                    if was_trapped {
-                        p.in_trap_rock = false;
-                    }
-
-                    let old_map = p.map_index;
-                    let old_x = p.x;
-                    let old_y = p.y;
-                    p.map_index = map_index;
-                    p.x = x;
-                    p.y = y;
-
-                    if was_trapped {
-                        events.push(WorldEvent::InTrapRock {
-                            session_id,
-                            trapped: false,
-                        });
-                    }
-
-                    (old_map, old_x, old_y, p.map_index, p.x, p.y, p.direction)
-                };
-
-                self.remove_player_from_occupancy(session_id, old_map, old_x, old_y);
-                self.add_player_to_occupancy(session_id, new_map, new_x, new_y);
-
-                events.push(WorldEvent::MapChanged {
-                    session_id,
-                    map_index: new_map,
-                    x: new_x,
-                    y: new_y,
-                    direction: dir,
-                });
             }
             WorldCommand::SetAllowGroup { session_id, allow } => {
                 let mut should_leave = false;
@@ -5538,30 +3772,8 @@ impl<P: WorldProvider> World<P> {
                     self.leave_party(session_id);
                 }
             }
-            WorldCommand::SpellToggle {
-                session_id,
-                spell_id,
-                can_use_state,
-            } => {
-                if let Some(p) = self.players.get_mut(&session_id) {
-                    let enabled = if can_use_state == -1 {
-                        !p.spell_toggles.contains(&spell_id)
-                    } else {
-                        can_use_state > 0
-                    };
-
-                    if enabled {
-                        p.spell_toggles.insert(spell_id);
-                    } else {
-                        p.spell_toggles.remove(&spell_id);
-                    }
-
-                    events.push(WorldEvent::SpellToggle {
-                        session_id,
-                        spell_id,
-                        enabled,
-                    });
-                }
+            WorldCommand::SpellToggle { session_id, spell_id, can_use_state } => {
+                self.toggle_melee(session_id, spell_id, can_use_state, &mut events);
             }
             WorldCommand::InviteToParty {
                 session_id,
@@ -6109,11 +4321,7 @@ impl<P: WorldProvider> World<P> {
 
         // Recalculate buff-derived stats after mutating the active buff list.
         if let Some(p) = self.players.get_mut(&session_id) {
-            p.stats.buffs.clear();
-            for b in &p.active_buffs {
-                p.stats.buffs.add(&b.stats);
-            }
-            p.stats.recalc_if_dirty_for_job(p.job);
+            p.refresh_buffs();
         }
 
         // Emit an AddBuff world event so the connection layer can send
@@ -6219,7 +4427,7 @@ impl<P: WorldProvider> World<P> {
     /// 需要按 C# HumanObject.Run/Walk 的语义立刻移除这些 Buff，从而打破隐身。
     /// 这里仅处理技能类隐身（Hiding/MoonLight/DarkBody），不影响 ClearRing 这类
     /// 装备型隐身。移除后会同步 RemoveBuff 事件并重新计算 Hidden 状态。
-    fn remove_invisibility_buffs_on_move(
+    pub(super) fn remove_invisibility_buffs_on_move(
         &mut self,
         session_id: SessionId,
         events: &mut Vec<WorldEvent>,
@@ -6271,11 +4479,7 @@ impl<P: WorldProvider> World<P> {
             }
 
             if stats_changed {
-                player.stats.buffs.clear();
-                for b in &player.active_buffs {
-                    player.stats.buffs.add(&b.stats);
-                }
-                player.stats.recalc_if_dirty_for_job(player.job);
+                player.refresh_buffs();
             }
         }
 
@@ -6333,11 +4537,7 @@ impl<P: WorldProvider> World<P> {
             }
 
             // 移除后重新计算 Buff 叠加属性。
-            player.stats.buffs.clear();
-            for b in &player.active_buffs {
-                player.stats.buffs.add(&b.stats);
-            }
-            player.stats.recalc_if_dirty_for_job(player.job);
+            player.refresh_buffs();
         }
 
         self.update_player_hidden_from_buffs(session_id, events);
@@ -6373,11 +4573,7 @@ impl<P: WorldProvider> World<P> {
                 player.active_buffs.remove(idx);
             }
 
-            player.stats.buffs.clear();
-            for b in &player.active_buffs {
-                player.stats.buffs.add(&b.stats);
-            }
-            player.stats.recalc_if_dirty_for_job(player.job);
+            player.refresh_buffs();
         }
 
         self.update_player_hidden_from_buffs(session_id, &mut Vec::new());
@@ -6471,10 +4667,7 @@ impl<P: WorldProvider> World<P> {
             monster.buffs.push(buff);
         }
 
-        monster.buff_stats.clear();
-        for b in &monster.buffs {
-            monster.buff_stats.add(&b.stats);
-        }
+        monster.refresh_bonus_stats();
     }
 
     pub(crate) fn point_in_safe_zone(info: &map::MapInfo, x: i32, y: i32) -> bool {

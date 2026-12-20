@@ -16,12 +16,5 @@ impl PluginGroup for ClientPlugins {
             .add(FrameTimeDiagnosticsPlugin::default())
             // UI 插件
             .add(crystal_client_ui::UiPlugin)
-            // 场景插件
-            .add(crystal_client_scene::ScenePlugin)
-            // TODO: 后续添加其他插件：
-            // - NetPlugin (网络插件)
-            // - RenderPlugin (渲染插件)
-            // - AudioPlugin (音频插件)
     }
 }
-

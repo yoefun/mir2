@@ -7,6 +7,9 @@
 //! - 地图资源索引
 //! - 音频清单
 
+pub mod classic;
+pub mod effects;
+pub mod sound;
 mod paths;
 mod libset;
 mod sprites;

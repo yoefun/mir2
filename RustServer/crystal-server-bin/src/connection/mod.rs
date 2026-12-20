@@ -8,9 +8,15 @@ use crystal_server_core::world::{self, WorldConfig, WorldDatabase};
 use crystal_shared_proto::item_types::UserItemData;
 use crystal_shared_proto::select::SelectInfo;
 
+mod classic;
+pub(crate) mod outbox;
+pub(crate) use outbox::Outboxes;
+#[cfg(test)]
+mod tests;
 pub mod session;
 pub mod visibility;
 pub mod npc;
+mod npc_service;
 pub mod movement;
 pub mod handler;
 pub mod login_stage;
@@ -25,7 +31,7 @@ pub mod market;
 // pub mod item_rental; // Commented out - proto structs not defined
 // pub mod guild_features; // Commented out - proto structs not defined
 // pub mod fishing; // Commented out - proto structs not defined
-// pub mod refining; // Commented out - proto structs not defined
+mod forge; // 经典铁匠。旧 refining.rs 使用扩展版模型，保持关闭。
 pub mod gameshop;
 pub mod mail;
 pub mod chat;
@@ -124,24 +130,28 @@ pub(crate) struct LoginConnection {
     pub(crate) direction: u8,
     pub(crate) current_char_index: Option<i32>,
     pub(crate) current_stats: Option<CharacterStats>,
+    /// 旧角色在扩展版本学会的技能不进入战斗状态，保存时原样合并。
+    inactive_magics: Vec<world::magic::UserMagic>,
     pub(crate) hero_spawn_state: u8,
     pub(crate) hero_maximum_count: i32,
     pub(crate) hero_next_index: i32,
     pub(crate) hero_current: Option<HeroSummary>,
     pub(crate) hero_storage: Vec<Option<HeroSummary>>,
     pub(crate) hero_behaviour: u8,
-    pub(crate) hero_spell_toggles: HashSet<u8>,
     pub(crate) known_monsters: HashSet<u64>,
+    pub(crate) known_ground: HashSet<u32>,
     pub(crate) known_npcs: HashSet<i32>,
     pub(crate) known_players: HashSet<world::SessionId>,
     pub(crate) known_heroes: HashSet<world::SessionId>,
     /// NPC index (as sent in CCallNPC.object_id) for which the storage page
     /// is currently open, if any. Used to validate StoreItem/TakeBackItem
     /// requests similarly to C# PlayerObject.NPCPage/NPCObjectID.
+    open_npc: Option<(i32, String)>,
+    npc_links: HashSet<String>,
     pub(crate) current_storage_npc_id: Option<u32>,
     pub(crate) player_summaries: Arc<Mutex<HashMap<world::SessionId, PlayerVisual>>>,
     pub(crate) chat_item_cache: Arc<Mutex<HashMap<u64, UserItemData>>>,
-    pub(crate) outboxes: Arc<Mutex<HashMap<world::SessionId, Vec<Vec<u8>>>>> ,
+    pub(crate) outboxes: Outboxes,
     pub(crate) active_connections: Arc<AtomicU32>,
     pub(crate) last_active: Instant,
     pub(crate) timeout_ms: u64,

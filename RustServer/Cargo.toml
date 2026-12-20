@@ -20,3 +20,11 @@ members = [
     "crystal-client-ui",
     "crystal-client-scene",
 ]
+
+# 客户端只构建 2D 窗口、UI 和本地 WAV 音效。服务端使用独立的无渲染 Bevy 子库。
+[workspace.dependencies]
+bevy = { version = "0.14", default-features = false, features = [
+    "bevy_asset", "bevy_state", "bevy_winit", "bevy_render", "bevy_core_pipeline",
+    "bevy_sprite", "bevy_text", "bevy_ui", "multi_threaded", "png",
+    "default_font", "x11", "bevy_audio", "wav"
+] }

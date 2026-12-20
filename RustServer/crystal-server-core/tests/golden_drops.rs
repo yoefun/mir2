@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -121,7 +123,7 @@ fn golden_drop_00fishing() {
     let fixture: DropsFixture = serde_json::from_str(&raw).expect("invalid fixture json");
 
     // Read the original drop file from Jev root via env var.
-    let jev_root = std::env::var("JEV_ROOT").expect("set JEV_ROOT to your Jev directory");
+    let jev_root = support::jev_root();
     let drop_file = expected_fixture_path(Path::new(&jev_root), &format!("Envir/Drops/{}", fixture.drop_path));
 
     // Build name->index and index->type mappings from fixture (resolved by C#).

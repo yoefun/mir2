@@ -57,6 +57,9 @@ pub struct MonsterInstance {
     pub direction: u8,
     pub hp: i32,
     pub is_pet: bool,
+    pub pet_level:u8,
+    pub max_pet_level:u8,
+    pub pet_experience:u32,
     pub owner_session_id: Option<u32>,
     pub pet_kind: Option<PetKind>,
     /// Respawn index from RespawnInfo, used to update runtime respawn counts
@@ -127,4 +130,33 @@ pub struct MonsterInstance {
     /// CurrentPoison from the C# server and eventually drive
     /// SObjectPoisoned packets.
     pub current_poison_mask: u16,
+}
+
+impl MonsterInstance {
+    pub fn max_hp(&self,info:&MonsterInfo)->i32 {
+        info.stats.get(crate::stats::Stat::HP).saturating_add(i32::from(self.pet_level)*20).max(1)
+    }
+
+    pub(crate) fn refresh_bonus_stats(&mut self){
+        use crate::stats::Stat;
+        self.buff_stats.clear();
+        let level=i32::from(self.pet_level);
+        if level>0 {
+            for key in [Stat::MinAC,Stat::MaxAC,Stat::MinMAC,Stat::MaxMAC]{
+                self.buff_stats.set(key,level*2);
+            }
+            self.buff_stats.set(Stat::MinDC,level);
+            self.buff_stats.set(Stat::MaxDC,level);
+        }
+        for b in &self.buffs {self.buff_stats.add(&b.stats);}
+    }
+
+    /// MonsterObject.Attacked 的受击会打破定身。未命中和零伤害保留原状态。
+    pub(crate) fn take_damage(&mut self, damage: i32) -> bool {
+        if damage > 0 && self.hp > 0 {
+            self.shock_time_ms = 0;
+            self.hp = self.hp.saturating_sub(damage).max(0);
+        }
+        self.hp <= 0
+    }
 }

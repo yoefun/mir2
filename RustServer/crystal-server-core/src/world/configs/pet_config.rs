@@ -71,9 +71,8 @@ static PET_TEMPLATES: Lazy<HashMap<PetKind, PetTemplate>> = Lazy::new(|| {
             kind: PetKind::TaoistSkeleton,
             monster_index: 9,
             monster_name: "BoneFamiliar",
-            // 单人最多 2 个骷髅（同时还受 World::spawn_pet_for_player 中
-            // MAX_MONSTER_PETS_PER_OWNER = 2 的总宠物数限制）
-            max_count_per_owner: 2,
+            // 同类重复施法只召回已有召唤物。
+            max_count_per_owner: 1,
             life_time_ms: 0,
             follow_distance: 3,
             leash_distance: 16,

@@ -18,6 +18,8 @@ mono_crash.*
 
 # Build results
 [Dd]ebug/
+# Bevy UI source module, not build output
+!RustServer/crystal-client-ui/src/debug/
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/

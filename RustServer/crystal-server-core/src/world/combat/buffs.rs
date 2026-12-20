@@ -117,6 +117,7 @@ pub fn perform_counter_attack<P: WorldProvider>(
     // Send counter attack animation
     // C#: Enqueue(new S.ObjectMagic { ObjectID = ObjectID, Direction = Direction, Location = CurrentLocation, Spell = Spell.CounterAttack, TargetID = target.ObjectID, Target = target.CurrentLocation, Cast = true, Level = GetMagic(Spell.CounterAttack).Level, SelfBroadcast = true });
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id: defender_sid,
         map_index,
         direction: counter_dir,
@@ -416,6 +417,7 @@ pub fn try_counter_attack<P: WorldProvider>(
         
         // Broadcast counter attack effect
         events.push(WorldEvent::ObjectMagic {
+            cast:true,
             session_id: defender_sid,
             map_index,
             x: defender_pos.0,

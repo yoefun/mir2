@@ -1,0 +1,234 @@
+//! Jev 服的数值与重装版有差异。在加载时覆盖原型，实例的附加属性及物品编号不变。
+//! 采用的版本、装备资料及同形武器对应关系见 docs/经典版验收.md。
+use crate::stats::Stat::{self, *};
+use crystal_shared_proto::item_types::ItemInfoData;
+
+pub(super) fn apply(item: &mut ItemInfoData) {
+    if !matches!(item.item_type, 1 | 2) {
+        return;
+    }
+    // Shared.RequiredType 中 0 为等级，3/4/5 为攻击、魔法、道术上限。
+    let (requirement, amount, weight, durability, stats): (u8, u8, u8, u16, &[(Stat, i32)]) =
+        match item.name.as_str() {
+            "WoodenSword" => (0, 1, 7, 4, &[(MinDC, 2), (MaxDC, 5)]),
+            "Dagger" => (0, 1, 5, 10, &[(MinDC, 4), (MaxDC, 5)]),
+            "EbonySword" => (0, 1, 8, 7, &[(MinDC, 4), (MaxDC, 8), (MaxMC, 1)]),
+            "BronzeSword" => (0, 5, 9, 6, &[(MinDC, 3), (MaxDC, 7)]),
+            "ShortSword" => (0, 10, 9, 8, &[(MinDC, 3), (MaxDC, 11)]),
+            "IronSword" => (0, 10, 10, 10, &[(MinDC, 5), (MaxDC, 9)]),
+            "BronzeAxe" => (0, 13, 10, 10, &[(MaxDC, 15)]),
+            "PickAxe" => (0, 11, 10, 10, &[(MaxDC, 9)]),
+            "HookedSword" => (0, 15, 25, 18, &[(MinDC, 4), (MaxDC, 12)]),
+            "Trident" => (
+                0,
+                15,
+                12,
+                12,
+                &[(MinDC, 3), (MaxDC, 11), (MinMC, 1), (MaxMC, 2)],
+            ),
+            "Scimitar" => (
+                0,
+                15,
+                16,
+                14,
+                &[(MinDC, 5), (MaxDC, 10), (MaxMC, 1), (MinSC, 1), (MaxSC, 1)],
+            ),
+            "SteelSword" => (0, 19, 20, 18, &[(MinDC, 6), (MaxDC, 12)]),
+            "HookedSpear" => (
+                0,
+                20,
+                13,
+                12,
+                &[(MinDC, 4), (MaxDC, 10), (MinMC, 1), (MaxMC, 3)],
+            ),
+            "PrinceDagger" => (0, 20, 8, 11, &[(MinDC, 8), (MaxDC, 10), (Accuracy, 2)]),
+            "KrissSword" => (
+                0,
+                20,
+                20,
+                17,
+                &[
+                    (MinDC, 6),
+                    (MaxDC, 11),
+                    (MinSC, 1),
+                    (MaxSC, 2),
+                    (Accuracy, 1),
+                ],
+            ),
+            "MartialSword" => (0, 20, 27, 19, &[(MinDC, 5), (MaxDC, 15)]),
+            "PowerAxe" => (0, 22, 40, 25, &[(MaxDC, 20)]),
+            "PurifierSword" => (0, 25, 20, 20, &[(MinDC, 10), (MaxDC, 13)]),
+            "GreatAxe" => (0, 26, 60, 28, &[(MaxDC, 25)]),
+            "MageStaff" => (
+                0,
+                26,
+                10,
+                15,
+                &[(MinDC, 5), (MaxDC, 10), (MinMC, 2), (MaxMC, 5)],
+            ),
+            "SerpentSword" => (
+                0,
+                26,
+                26,
+                24,
+                &[
+                    (MinDC, 7),
+                    (MaxDC, 14),
+                    (MinSC, 1),
+                    (MaxSC, 3),
+                    (Accuracy, 1),
+                ],
+            ),
+            "DragonSword" => (0, 28, 58, 30, &[(MinDC, 7), (MaxDC, 22)]),
+            "JudgementMace" => (0, 30, 80, 32, &[(MaxDC, 30)]),
+            "BloodStealerSword" => (
+                4,
+                27,
+                12,
+                20,
+                &[
+                    (MinDC, 3),
+                    (MaxDC, 14),
+                    (MinMC, 3),
+                    (MaxMC, 5),
+                    (Accuracy, 5),
+                ],
+            ),
+            "SoulSpringWand" => (
+                5,
+                25,
+                15,
+                25,
+                &[(MinDC, 8), (MaxDC, 16), (MinSC, 3), (MaxSC, 5)],
+            ),
+            "DragonSlayer" => (0, 34, 99, 33, &[(MinDC, 5), (MaxDC, 35)]),
+            "SoulSabre" => (
+                0,
+                35,
+                40,
+                22,
+                &[
+                    (MinDC, 8),
+                    (MaxDC, 20),
+                    (MinSC, 3),
+                    (MaxSC, 6),
+                    (Accuracy, 1),
+                ],
+            ),
+            "WarMageStaff" => (
+                0,
+                35,
+                20,
+                18,
+                &[(MinDC, 6), (MaxDC, 12), (MinMC, 2), (MaxMC, 6)],
+            ),
+            "DragonStaff" => (
+                0,
+                35,
+                26,
+                10,
+                &[(MinDC, 6), (MaxDC, 13), (MinMC, 2), (MaxMC, 8)],
+            ),
+            "WarSpiritBlade" => (3, 46, 85, 35, &[(MinDC, 12), (MaxDC, 26)]),
+            "MagicScythe" => (
+                4,
+                28,
+                25,
+                28,
+                &[(MinDC, 10), (MaxDC, 18), (MinMC, 3), (MaxMC, 6)],
+            ),
+            "StoneBambooFan" => (
+                0,
+                35,
+                45,
+                30,
+                &[(MinDC, 5), (MaxDC, 13), (MinSC, 4), (MaxSC, 10)],
+            ),
+            "IronArmour(M)" | "IronArmour(F)" => (
+                3,
+                46,
+                40,
+                30,
+                &[(MinAC, 5), (MaxAC, 9), (MinMAC, 3), (MaxMAC, 5)],
+            ),
+            "WizardRobe(M)" | "WitchRobe(F)" => (
+                4,
+                28,
+                19,
+                25,
+                &[
+                    (MinAC, 4),
+                    (MaxAC, 7),
+                    (MinMAC, 3),
+                    (MaxMAC, 4),
+                    (MinMC, 1),
+                    (MaxMC, 4),
+                ],
+            ),
+            "PearlArmour(M)" | "PearlArmour(F)" => (
+                5,
+                27,
+                26,
+                28,
+                &[
+                    (MinAC, 4),
+                    (MaxAC, 7),
+                    (MinMAC, 3),
+                    (MaxMAC, 4),
+                    (MinSC, 1),
+                    (MaxSC, 4),
+                ],
+            ),
+            "SteelArmour(M)" | "SteelArmour(F)" => (
+                0,
+                40,
+                62,
+                35,
+                &[
+                    (MinAC, 5),
+                    (MaxAC, 12),
+                    (MinMAC, 4),
+                    (MaxMAC, 7),
+                    (MinDC, 1),
+                    (MaxDC, 2),
+                ],
+            ),
+            "DragonRobe(M)" | "DragonRobe(F)" => (
+                0,
+                40,
+                21,
+                26,
+                &[
+                    (MinAC, 4),
+                    (MaxAC, 9),
+                    (MinMAC, 4),
+                    (MaxMAC, 6),
+                    (MinMC, 2),
+                    (MaxMC, 5),
+                ],
+            ),
+            "TitanArmour(M)" | "TitanArmour(F)" => (
+                0,
+                40,
+                37,
+                30,
+                &[
+                    (MinAC, 4),
+                    (MaxAC, 9),
+                    (MinMAC, 4),
+                    (MaxMAC, 6),
+                    (MinSC, 2),
+                    (MaxSC, 5),
+                ],
+            ),
+            _ => return,
+        };
+    item.required_type = requirement;
+    item.required_amount = amount;
+    item.weight = weight;
+    item.durability = durability * 1000;
+    item.stats.entries = stats
+        .iter()
+        .map(|&(stat, value)| (stat as u8, value))
+        .collect();
+}

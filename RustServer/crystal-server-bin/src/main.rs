@@ -3,7 +3,7 @@ use std::{
     net::SocketAddr,
     sync::{Arc, Mutex, atomic::{AtomicU32, Ordering}},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use std::collections::HashMap;
 
@@ -15,23 +15,7 @@ use crystal_server_core::world::{self, WorldConfig, WorldDatabase, WorldProvider
 use crystal_server_core::account::AccountStore;
 use crystal_server_db::AsyncAccountStore;
 
-use crystal_shared_proto::scene::{
-    SChat,
-    SDeath,
-    SObjectAttack,
-    SObjectDied,
-    SObjectGold,
-    SObjectItem,
-    SObjectRemove,
-    SObjectShow,
-    SObjectHide,
-    SObjectHidden,
-    SInTrapRock,
-    SStruck,
-};
-use crystal_shared_proto::magic::{SObjectEffect, SObjectRangeAttack, SRemoveBuff};
-use crystal_shared_proto::user::{SHealthChanged, SPoisoned};
-use crystal_shared_proto::user::scene_object::SObjectPoisoned;
+use crystal_shared_proto::scene::SChat;
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
@@ -39,6 +23,8 @@ mod config;
 mod connection;
 mod admin_config;
 mod logging;
+mod simulation;
+mod tick;
 
 #[derive(Serialize)]
 struct AdminMetrics {
@@ -74,8 +60,11 @@ struct AdminWorldSettings {
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    let cfg = config::load_server_config("server.toml")
-        .expect("failed to load server configuration");
+    let config_file=std::path::absolute(config::config_path()?)?;
+    let base=config_file.parent().unwrap_or_else(||std::path::Path::new("."));
+    let cfg = config::load_server_config(&config_file)?;
+    let data_root=cfg.server_mirdb_path.parent().unwrap_or(base);
+    world::content::set_server_root(if base.join("Configs").is_dir(){base}else{data_root}.to_owned())?;
 
     let filter = EnvFilter::new(cfg.log_filter.as_deref().unwrap_or("info"));
 
@@ -104,7 +93,7 @@ async fn main() -> io::Result<()> {
         }
     }
 
-    let admin_cfg = match admin_config::load_admin_config("admin.toml") {
+    let admin_cfg = match admin_config::load_admin_config(base.join("admin.toml")) {
         Ok(c) => Some(c),
         Err(e) => {
             tracing::warn!("failed to load admin.toml, admin console integration disabled: {}", e);
@@ -129,32 +118,16 @@ async fn main() -> io::Result<()> {
     // compatibility with the existing C# server's database format.
     let mut world_db = WorldDatabase::new();
 
-    fn find_exports_path(rel: &std::path::Path) -> Option<std::path::PathBuf> {
-        // Candidate 1: current working directory.
-        let cwd_candidate = std::path::PathBuf::from("./").join(rel);
-        if std::fs::metadata(&cwd_candidate).is_ok() {
-            return Some(cwd_candidate);
-        }
-
-        // Candidate 2+: relative to executable directory (handles running from target/debug).
-        let exe = std::env::current_exe().ok()?;
-        let mut dir = exe.parent()?.to_path_buf();
-        for _ in 0..6 {
-            let candidate = dir.join(rel);
-            if std::fs::metadata(&candidate).is_ok() {
-                return Some(candidate);
-            }
-            if !dir.pop() {
-                break;
-            }
-        }
-
-        None
-    }
+    let find_exports_path=|rel:&std::path::Path| {
+        let file=base.join(rel);
+        if file.is_file(){return Some(file);}
+        let file=cfg.server_mirdb_path.parent()?.join(rel);
+        file.is_file().then_some(file)
+    };
     // MapInfoList – prefer exports over MirDB.
     let exports_map_rel = std::path::Path::new("Exports").join("MapInfos.bin");
     let exports_map_path = find_exports_path(&exports_map_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/MapInfos.bin"));
+        .unwrap_or_else(|| base.join("Exports/MapInfos.bin"));
     match world::map::load_map_infos_from_exports(&exports_map_path) {
         Ok(maps) => {
             tracing::debug!(
@@ -187,12 +160,14 @@ async fn main() -> io::Result<()> {
         }
     }
 
+    // 1.76 不加载元宝商城，保留原始数据读取路径供兼容性校验。
+    /*
     // Load GameShopList so that the game shop can use the same data as the
     // original C# server's Envir.GameShopList, keeping the mir.db format as
     // the single source of truth for shop entries.
     let exports_shop_rel = std::path::Path::new("Exports").join("GameShopItems.bin");
     let exports_shop_path = find_exports_path(&exports_shop_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/GameShopItems.bin"));
+        .unwrap_or_else(|| base.join("Exports/GameShopItems.bin"));
     match world::map::load_game_shop_items_from_exports(&exports_shop_path) {
         Ok(shop_items) => {
             tracing::debug!(
@@ -225,10 +200,11 @@ async fn main() -> io::Result<()> {
         }
     }
 
+    */
     // ConquestInfoList – prefer exports over MirDB.
     let exports_conquest_rel = std::path::Path::new("Exports").join("ConquestInfos.bin");
     let exports_conquest_path = find_exports_path(&exports_conquest_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/ConquestInfos.bin"));
+        .unwrap_or_else(|| base.join("Exports/ConquestInfos.bin"));
     match world::map::load_conquest_infos_from_exports(&exports_conquest_path) {
         Ok(conquests) => {
             tracing::debug!(
@@ -267,7 +243,7 @@ async fn main() -> io::Result<()> {
     // When present, Exports/ItemInfos.bin contains: i32 count + count ItemInfoData records.
     let exports_item_rel = std::path::Path::new("Exports").join("ItemInfos.bin");
     let exports_item_path = find_exports_path(&exports_item_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/ItemInfos.bin"));
+        .unwrap_or_else(|| base.join("Exports/ItemInfos.bin"));
 
     match world::map::load_item_infos_from_exports(&exports_item_path) {
         Ok(items) => {
@@ -306,7 +282,7 @@ async fn main() -> io::Result<()> {
     // Prefer exports over Server.MirDB.
     let exports_monster_rel = std::path::Path::new("Exports").join("MonsterInfos.bin");
     let exports_monster_path = find_exports_path(&exports_monster_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/MonsterInfos.bin"));
+        .unwrap_or_else(|| base.join("Exports/MonsterInfos.bin"));
     match world::map::load_monster_infos_from_exports(&exports_monster_path) {
         Ok(monsters) => {
             tracing::debug!(
@@ -340,52 +316,13 @@ async fn main() -> io::Result<()> {
     }
 
     // Load monster drop tables from text files, mirroring the C# behaviour where
-    // MonsterInfo.DropPath points to Envir/Drops entries and falls back to the
-    // monster Name when DropPath is empty.
-    {
-        let drops_root = &cfg.drops_path;
-        let item_infos = world_db.item_infos.clone();
-        let item_lookup = move |name: &str| {
-            item_infos
-                .iter()
-                .find(|i| i.name.eq_ignore_ascii_case(name))
-                .map(|item| item.index)
-        };
-
-        for m in &mut world_db.monster_infos {
-            let file_name = if m.drop_path.is_empty() {
-                if m.name.is_empty() {
-                    continue;
-                }
-                format!("{}.txt", m.name)
-            } else {
-                format!("{}.txt", m.drop_path)
-            };
-
-            let full_path = drops_root.join(&file_name);
-
-            let drops = match world::drop::load_drop_file(&full_path, 0, &item_lookup) {
-                Ok(list) => list,
-                Err(e) => {
-                    tracing::debug!(
-                        "[core] Failed to load drop file {}: {}",
-                        full_path.display(),
-                        e
-                    );
-                    continue;
-                }
-            };
-
-            m.drops = drops;
-        }
+    for issue in world_db.load_drops(&cfg.drops_path){
+        tracing::warn!(%issue,"无法导入掉落表");
     }
 
-    // Load NPCInfoList from the same Server.MirDB so world logic can access
-    // real NPC definitions. For now this is only stored in WorldDatabase and
-    // not yet wired into scene packets.
     let exports_npc_rel = std::path::Path::new("Exports").join("NpcInfos.bin");
     let exports_npc_path = find_exports_path(&exports_npc_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/NpcInfos.bin"));
+        .unwrap_or_else(|| base.join("Exports/NpcInfos.bin"));
     match world::map::load_npc_infos_from_exports(&exports_npc_path) {
         Ok(npcs) => {
             tracing::debug!(
@@ -420,7 +357,7 @@ async fn main() -> io::Result<()> {
 
     let exports_quest_rel = std::path::Path::new("Exports").join("QuestInfos.bin");
     let exports_quest_path = find_exports_path(&exports_quest_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/QuestInfos.bin"));
+        .unwrap_or_else(|| base.join("Exports/QuestInfos.bin"));
     match world::map::load_quest_infos_from_exports(&exports_quest_path) {
         Ok(quests) => {
             tracing::debug!(
@@ -457,7 +394,7 @@ async fn main() -> io::Result<()> {
     // definitions (costs, ranges, power, etc.). Prefer exports over Server.MirDB.
     let exports_magic_rel = std::path::Path::new("Exports").join("MagicInfos.bin");
     let exports_magic_path = find_exports_path(&exports_magic_rel)
-        .unwrap_or_else(|| std::path::PathBuf::from("./Exports/MagicInfos.bin"));
+        .unwrap_or_else(|| base.join("Exports/MagicInfos.bin"));
     match world::map::load_magic_infos_from_exports(&exports_magic_path) {
         Ok(magics) => {
             tracing::debug!(
@@ -494,6 +431,8 @@ async fn main() -> io::Result<()> {
     tracing::debug!("[core] Loaded {} Buffs.", buff_infos.len());
     world_db.buff_infos = buff_infos;
 
+    // 1.76 不注册合成配方。配方解析仍由独立 golden 测试验证。
+    /*
     match world::recipe::load_recipes_from_dir(&cfg.recipes_path, &world_db.item_infos) {
         Ok(recipes) => {
             tracing::debug!(
@@ -511,6 +450,14 @@ async fn main() -> io::Result<()> {
             );
         }
     }
+    */
+    let envir = cfg.routes_path.parent().filter(|p| p.join("Quests").is_dir())
+        .map(std::path::Path::to_owned).unwrap_or_else(|| data_root.join("Envir"));
+    let import = world_db.load_quest_scripts(&envir);
+    for issue in import { tracing::debug!(%issue, "任务或 NPC 脚本未导入"); }
+    world_db.apply_classic_rules();
+    tracing::info!("1.76 内容加载完成，地图 {}，物品 {}，NPC {}，技能 {}，任务 {}",
+        world_db.map_infos.len(),world_db.item_infos.len(),world_db.npc_infos.len(),world_db.magic_infos.len(), world_db.quest_infos.len());
     let world_db = Arc::new(world_db);
 
     let world_map_setup = configs::world_map_setup().clone();
@@ -541,8 +488,7 @@ async fn main() -> io::Result<()> {
 
     // Per-session outbound packet queues, shared by connection handlers and
     // the world tick thread that emits monster movement and other events.
-    let outboxes: Arc<Mutex<HashMap<world::SessionId, Vec<Vec<u8>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let outboxes: connection::Outboxes=Default::default();
 
     // Track which account_id is currently bound to which session_id so we can
     // mirror the C# behaviour where a second login for the same account
@@ -550,1224 +496,16 @@ async fn main() -> io::Result<()> {
     let online_accounts: Arc<Mutex<HashMap<String, world::SessionId>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
-    // Simple world tick thread driving the World::update loop. The tick
-    // interval roughly mirrors the C# Envir.Process cadence (50–100ms range)
-    // and also emits world events such as monster movement.
+    // Bevy 负责固定步长调度，世界规则和网络 I/O 各自独立。
     {
         let world_for_tick = Arc::clone(&world);
-        let outboxes_for_world_events: Arc<Mutex<HashMap<world::SessionId, Vec<Vec<u8>>>>> =
-            Arc::clone(&outboxes);
-        let world_db_for_tick = Arc::clone(&world_db);
-        thread::spawn(move || {
-            let tick = Duration::from_millis(50);
-            let start = Instant::now();
-            loop {
-                let now_ms = start.elapsed().as_millis() as i64;
-                let events = {
-                    let mut w = world_for_tick.lock().unwrap();
-                    w.update(now_ms)
-                };
-
-                for event in events {
-                    match event {
-                        world::WorldEvent::ObjectLocation {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                            direction,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let base =
-                                crystal_shared_proto::scene::SObjectTurnWalkRun {
-                                    object_id: object_id as u32,
-                                    location_x: x,
-                                    location_y: y,
-                                    direction,
-                                };
-
-                            if let Ok(pkt) =
-                                crystal_shared_proto::scene::SObjectWalk(base).encode()
-                            {
-                                let raw = pkt.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in viewers {
-                                    outboxes.entry(sid).or_default().push(raw.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::ObjectEffect { .. } => {}
-                        world::WorldEvent::ItemDropped {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                            item_index,
-                            count,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            tracing::trace!(
-                                "[drop-send] ItemDropped: object_id={} map={} pos=({}, {}) \
-                                 item_index={} count={} viewers={}",
-                                object_id,
-                                map_index,
-                                x,
-                                y,
-                                item_index,
-                                count,
-                                viewers.len(),
-                            );
-
-                            if viewers.is_empty() || count == 0 {
-                                continue;
-                            }
-
-                            if let Some(info) = world_db_for_tick.get_item_info(item_index) {
-                                let base_name = info.friendly_name();
-                                let name = if count > 1 {
-                                    format!("{} ({})", base_name, count)
-                                } else {
-                                    base_name
-                                };
-
-                                let pkt = SObjectItem {
-                                    object_id: object_id as u32,
-                                    name,
-                                    name_colour_argb:
-                                        LoginConnection::item_name_colour_for_grade(info.grade),
-                                    location_x: x,
-                                    location_y: y,
-                                    image: info.image,
-                                    grade: info.grade,
-                                };
-
-                                if let Ok(raw) = pkt.encode() {
-                                    let encoded = raw.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-                                    for sid in &viewers {
-                                        outboxes
-                                            .entry(*sid)
-                                            .or_default()
-                                            .push(encoded.clone());
-                                    }
-                                }
-                            }
-                        }
-                        world::WorldEvent::GoldDropped {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                            gold,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            tracing::trace!(
-                                "[drop-send] GoldDropped: object_id={} map={} pos=({}, {}) gold={} viewers={}",
-                                object_id,
-                                map_index,
-                                x,
-                                y,
-                                gold,
-                                viewers.len(),
-                            );
-
-                            if viewers.is_empty() || gold == 0 {
-                                continue;
-                            }
-
-                            let pkt = SObjectGold {
-                                object_id: object_id as u32,
-                                gold,
-                                location_x: x,
-                                location_y: y,
-                            };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::MapItemRemoved {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            tracing::trace!(
-                                "[tick] MapItemRemoved: object_id={} map={} pos=({}, {}) viewers={}",
-                                object_id,
-                                map_index,
-                                x,
-                                y,
-                                viewers.len()
-                            );
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectRemove {
-                                object_id: object_id as u32,
-                            };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::MapSpellRemoved {
-                            map_index,
-                            x,
-                            y,
-                            spell: _,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let mi = map_index as u32 & 0x0FFF;
-                            let ux = x.max(0) as u32 & 0x03FF;
-                            let uy = y.max(0) as u32 & 0x03FF;
-                            let base = (mi << 20) | (ux << 10) | uy;
-                            let object_id = base | 0x8000_0000;
-
-                            let pkt = SObjectRemove { object_id };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::ObjectShow {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectShow {
-                                object_id: object_id as u32,
-                            };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::ObjectRangeAttack {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                            direction,
-                            target_id,
-                            target_x,
-                            target_y,
-                            spell,
-                            level,
-                            attack_type,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectRangeAttack {
-                                object_id: object_id as u32,
-                                location_x: x,
-                                location_y: y,
-                                direction,
-                                target_id: target_id as u32,
-                                target_x,
-                                target_y,
-                                attack_type,
-                                spell,
-                                level,
-                            };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::ObjectHide {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectHide {
-                                object_id: object_id as u32,
-                            };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::ObjectHidden {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                            hidden,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectHidden { object_id, hidden };
-
-                            if let Ok(raw) = pkt.encode() {
-                                tracing::debug!(
-                                    "tick: send SObjectHidden -> object_id={} hidden={} map={} pos=({}, {}) viewers={}",
-                                    object_id,
-                                    hidden,
-                                    map_index,
-                                    x,
-                                    y,
-                                    viewers.len(),
-                                );
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::InTrapRock { session_id, trapped } => {
-                            let pkt = SInTrapRock { trapped };
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                outboxes.entry(session_id).or_default().push(encoded);
-                            }
-                        }
-                        world::WorldEvent::TeleportToBindRequested { .. } => {}
-                        world::WorldEvent::ObjectAttack {
-                            session_id,
-                            map_index,
-                            x,
-                            y,
-                            direction,
-                            spell,
-                            level,
-                            attack_type,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectAttack {
-                                object_id: session_id,
-                                location_x: x,
-                                location_y: y,
-                                direction,
-                                spell,
-                                level,
-                                attack_type,
-                            };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::ObjectStruck {
-                            attacker_id,
-                            target_id,
-                            map_index,
-                            x,
-                            y,
-                            direction,
-                            damage,
-                            damage_type,
-                            health_percent,
-                            show_struck,
-                        } => {
-                            // Delayed hits from World::update (pure magic
-                            // attacks, pet attacks, etc.) surface here via
-                            // ObjectStruck. Forward them to all nearby
-                            // sessions as SObjectStruck / SDamageIndicator /
-                            // SObjectHealth so the client can render hit
-                            // animations, damage numbers and monster HP bars.
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let object_id = target_id as u32;
-
-                            if show_struck {
-                                let struck_pkt = crystal_shared_proto::scene::SObjectStruck {
-                                    object_id,
-                                    // The client only needs attacker_id as an
-                                    // object reference; here attacker_id is a
-                                    // SessionId for players, which matches the
-                                    // object_id used for player objects on the
-                                    // client.
-                                    attacker_id,
-                                    location_x: x,
-                                    location_y: y,
-                                    direction,
-                                };
-                                if let Ok(pkt) = struck_pkt.encode() {
-                                    let raw = pkt.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-                                    for sid in &viewers {
-                                        outboxes
-                                            .entry(*sid)
-                                            .or_default()
-                                            .push(raw.clone());
-                                    }
-                                }
-                            }
-
-                            let dmg_pkt = crystal_shared_proto::scene::SDamageIndicator {
-                                damage,
-                                damage_type,
-                                object_id,
-                            };
-                            if let Ok(pkt) = dmg_pkt.encode() {
-                                let raw = pkt.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(raw.clone());
-                                }
-                            }
-
-                            let health_pkt = crystal_shared_proto::scene::SObjectHealth {
-                                object_id,
-                                percent: health_percent,
-                                expire: 5,
-                            };
-                            if let Ok(pkt) = health_pkt.encode() {
-                                tracing::debug!(
-                                    "tick: send SObjectHealth(Struck) -> object_id={} percent={} expire={} map={} pos=({}, {}) viewers={}",
-                                    object_id,
-                                    health_percent,
-                                    5,
-                                    map_index,
-                                    x,
-                                    y,
-                                    viewers.len(),
-                                );
-                                let raw = pkt.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(raw.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::MonsterDied {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                            direction,
-                        } => {
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectDied {
-                                object_id: object_id as u32,
-                                location_x: x,
-                                location_y: y,
-                                direction,
-                                death_type: 0,
-                            };
-
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::MonsterHitPlayer {
-                            attacker_monster_id,
-                            session_id,
-                            map_index,
-                            x,
-                            y,
-                            direction,
-                            damage,
-                            damage_type,
-                            health_percent,
-                            show_struck,
-                        } => {
-                            let (mut viewers, hp_mp, attacker_pos) = {
-                                let w = world_for_tick.lock().unwrap();
-                                let viewers = w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                );
-                                let hp_mp = w.player_current_hp_mp(session_id);
-                                let attacker_pos =
-                                    w.monster_position(map_index, attacker_monster_id);
-                                (viewers, hp_mp, attacker_pos)
-                            };
-
-                            // Before we remove the struck player from the
-                            // broadcast list, capture the full viewer set for
-                            // the monster's attack animation.
-                            let viewers_for_attack = viewers.clone();
-
-                            // If we can locate the attacking monster's
-                            // position and facing, emit an SObjectAttack so
-                            // that both the struck player and observers see
-                            // the monster swing animation and hear its attack
-                            // sound, mirroring the C# server behaviour.
-                            if let Some((ax, ay, adir)) = attacker_pos {
-                                let atk_pkt = SObjectAttack {
-                                    object_id: attacker_monster_id as u32,
-                                    location_x: ax,
-                                    location_y: ay,
-                                    direction: adir,
-                                    spell: 0,
-                                    level: 0,
-                                    attack_type: 0,
-                                };
-                                if let Ok(pkt) = atk_pkt.encode() {
-                                    let raw = pkt.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-                                    for sid in &viewers_for_attack {
-                                        outboxes
-                                            .entry(*sid)
-                                            .or_default()
-                                            .push(raw.clone());
-                                    }
-                                }
-                            }
-
-                            // Ensure the struck player receives their own SStruck
-                            // packet for hit animation, but throttle it to match
-                            // C# StruckTime (500ms).
-                            if show_struck {
-                                let struck = SStruck {
-                                    attacker_id: attacker_monster_id as u32,
-                                };
-                                if let Ok(pkt) = struck.encode() {
-                                    let encoded = pkt.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-                                    outboxes
-                                        .entry(session_id)
-                                        .or_default()
-                                        .push(encoded);
-                                }
-                            }
-
-                            // Broadcast-oriented viewers should not include the
-                            // struck player; they already receive dedicated
-                            // self-targeted packets.
-                            if let Some(pos) = viewers.iter().position(|sid| *sid == session_id) {
-                                viewers.swap_remove(pos);
-                            }
-
-                            let object_id = session_id;
-
-                            if !viewers.is_empty() {
-                                if show_struck {
-                                    let struck_pkt = crystal_shared_proto::scene::SObjectStruck {
-                                        object_id,
-                                        attacker_id: attacker_monster_id as u32,
-                                        location_x: x,
-                                        location_y: y,
-                                        direction,
-                                    };
-                                    if let Ok(pkt) = struck_pkt.encode() {
-                                        let raw = pkt.encode();
-                                        let mut outboxes =
-                                            outboxes_for_world_events.lock().unwrap();
-                                        for sid in &viewers {
-                                            outboxes.entry(*sid).or_default().push(raw.clone());
-                                        }
-                                    }
-                                }
-
-                                let dmg_pkt = crystal_shared_proto::scene::SDamageIndicator {
-                                    damage,
-                                    damage_type,
-                                    object_id,
-                                };
-                                if let Ok(pkt) = dmg_pkt.encode() {
-                                    let raw = pkt.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-                                    for sid in &viewers {
-                                        outboxes.entry(*sid).or_default().push(raw.clone());
-                                    }
-                                }
-                            }
-
-                            // Always send ObjectHealth for the struck player so
-                            // the client can render their head HP bar, and also
-                            // broadcast it to any nearby viewers.
-                            let health_pkt = crystal_shared_proto::scene::SObjectHealth {
-                                object_id,
-                                percent: health_percent,
-                                expire: 2,
-                            };
-                            if let Ok(pkt) = health_pkt.encode() {
-                                tracing::debug!(
-                                    "tick: send SObjectHealth(PlayerHealed) -> object_id={} percent={} expire={} map={} pos=({}, {}) viewers={} show_fx={} in_safezone={}",
-                                    object_id,
-                                    health_percent,
-                                    2,
-                                    map_index,
-                                    x,
-                                    y,
-                                    viewers.len(),
-                                    false,
-                                    false,
-                                );
-                                let raw = pkt.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes.entry(*sid).or_default().push(raw.clone());
-                                }
-                                outboxes
-                                    .entry(session_id)
-                                    .or_default()
-                                    .push(raw);
-                            }
-
-                            // Always show damage numbers to the struck player,
-                            // even if there are no other viewers.
-                            let self_dmg_pkt = crystal_shared_proto::scene::SDamageIndicator {
-                                damage,
-                                damage_type,
-                                object_id,
-                            };
-                            if let Ok(pkt) = self_dmg_pkt.encode() {
-                                let raw = pkt.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                outboxes
-                                    .entry(session_id)
-                                    .or_default()
-                                    .push(raw);
-                            }
-
-                            // Also update the struck player's own HP/MP bar via SHealthChanged.
-                            if let Some((hp, mp)) = hp_mp {
-                                let hc_pkt = SHealthChanged { hp, mp };
-                                if let Ok(raw) = hc_pkt.encode() {
-                                    tracing::debug!(
-                                        "tick: send SHealthChanged(PlayerHealed) -> session_id={} hp={} mp={} map={} pos=({}, {})",
-                                        session_id,
-                                        hp,
-                                        mp,
-                                        map_index,
-                                        x,
-                                        y,
-                                    );
-                                    let encoded = raw.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-                                    outboxes.entry(session_id).or_default().push(encoded);
-                                }
-
-                                if hp <= 0 {
-                                    if !viewers.is_empty() {
-                                        let died_pkt = SObjectDied {
-                                            object_id,
-                                            location_x: x,
-                                            location_y: y,
-                                            direction,
-                                            death_type: 0,
-                                        };
-                                        if let Ok(raw) = died_pkt.encode() {
-                                            let encoded = raw.encode();
-                                            let mut outboxes =
-                                                outboxes_for_world_events.lock().unwrap();
-                                            for sid in &viewers {
-                                                outboxes
-                                                    .entry(*sid)
-                                                    .or_default()
-                                                    .push(encoded.clone());
-                                            }
-                                        }
-                                    }
-
-                                    let self_death = SDeath {
-                                        location_x: x,
-                                        location_y: y,
-                                        direction,
-                                    };
-                                    if let Ok(raw) = self_death.encode() {
-                                        let encoded = raw.encode();
-                                        let mut outboxes =
-                                            outboxes_for_world_events.lock().unwrap();
-                                        outboxes
-                                            .entry(session_id)
-                                            .or_default()
-                                            .push(encoded);
-                                    }
-                                }
-                            }
-                        }
-                        world::WorldEvent::RemoveBuff {
-                            session_id,
-                            buff_type,
-                        } => {
-                            // Determine which sessions should observe the buff
-                            // removal. We use the player's current location to
-                            // find nearby viewers, mirroring other broadcast
-                            // events such as ObjectAttack.
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                if let Some((map_index, x, y, _dir)) =
-                                    w.player_position(session_id)
-                                {
-                                    w.sessions_in_range_for_map(
-                                        map_index,
-                                        x,
-                                        y,
-                                        LoginConnection::DATA_RANGE,
-                                    )
-                                } else {
-                                    Vec::new()
-                                }
-                            };
-
-                            // Notify the buff owner (and nearby viewers) that
-                            // the buff has been removed so client-side buff
-                            // lists and visuals stay in sync.
-                            let pkt = SRemoveBuff {
-                                buff_type,
-                                object_id: session_id,
-                            };
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-
-                                // Owner always receives their own RemoveBuff.
-                                outboxes
-                                    .entry(session_id)
-                                    .or_default()
-                                    .push(encoded.clone());
-
-                                // Also broadcast to other nearby viewers.
-                                for sid in &viewers {
-                                    if *sid != session_id {
-                                        outboxes
-                                            .entry(*sid)
-                                            .or_default()
-                                            .push(encoded.clone());
-                                    }
-                                }
-                            }
-
-                            // For MagicShield / ElementalBarrier, also emit the
-                            // corresponding "Down" visual so clients can stop
-                            // the looping shield animation.
-                            if buff_type == world::BuffType::MagicShield as u8
-                                || buff_type
-                                    == world::BuffType::ElementalBarrier as u8
-                            {
-                                let effect: u8 =
-                                    if buff_type
-                                        == world::BuffType::MagicShield as u8
-                                    {
-                                        7 // SpellEffect.MagicShieldDown
-                                    } else {
-                                        14 // SpellEffect.ElementalBarrierDown
-                                    };
-
-                                let eff_pkt = SObjectEffect {
-                                    object_id: session_id,
-                                    effect,
-                                    effect_type: 0,
-                                    delay_time: 0,
-                                    time: 0,
-                                };
-
-                                if let Ok(raw) = eff_pkt.encode() {
-                                    let encoded = raw.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-
-                                    // Send to owner.
-                                    outboxes
-                                        .entry(session_id)
-                                        .or_default()
-                                        .push(encoded.clone());
-
-                                    // And to nearby viewers.
-                                    for sid in &viewers {
-                                        if *sid != session_id {
-                                            outboxes
-                                                .entry(*sid)
-                                                .or_default()
-                                                .push(encoded.clone());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        world::WorldEvent::Poisoned { session_id, poison } => {
-                            // Send SPoisoned to the affected player so their
-                            // local status bar and effect icons stay in sync.
-                            let pkt = SPoisoned { poison };
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                outboxes
-                                    .entry(session_id)
-                                    .or_default()
-                                    .push(encoded);
-                            }
-
-                            // Also broadcast SObjectPoisoned to nearby viewers so
-                            // they can see poison status on this player.
-                            let (map_index, x, y, _) = match {
-                                let w = world_for_tick.lock().unwrap();
-                                w.player_position(session_id)
-                            } {
-                                Some(pos) => pos,
-                                None => continue,
-                            };
-
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectPoisoned {
-                                object_id: session_id,
-                                poison,
-                            };
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in viewers {
-                                    outboxes
-                                        .entry(sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::ObjectPoisoned {
-                            object_id,
-                            map_index,
-                            x,
-                            y,
-                            poison,
-                        } => {
-                            // Broadcast object (typically monster) poison state to
-                            // all nearby sessions, mirroring C# S.ObjectPoisoned.
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            if viewers.is_empty() {
-                                continue;
-                            }
-
-                            let pkt = SObjectPoisoned {
-                                object_id: object_id as u32,
-                                poison,
-                            };
-                            if let Ok(raw) = pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in viewers {
-                                    outboxes
-                                        .entry(sid)
-                                        .or_default()
-                                        .push(encoded.clone());
-                                }
-                            }
-                        }
-                        world::WorldEvent::PlayerHealed {
-                            session_id,
-                            map_index,
-                            x,
-                            y,
-                            amount,
-                            new_hp,
-                            show_healing_effect,
-                        } => {
-                            // Send HP/MP update to the healed player.
-                            let (hp, mp) = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.player_current_hp_mp(session_id)
-                                    .unwrap_or((new_hp, 0))
-                            };
-
-                            let hc_pkt = SHealthChanged { hp, mp };
-                            if let Ok(raw) = hc_pkt.encode() {
-                                let encoded = raw.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                outboxes
-                                    .entry(session_id)
-                                    .or_default()
-                                    .push(encoded);
-                            }
-
-                            // Also send an ObjectHealth update so that the
-                            // healed player's head HP bar is refreshed for
-                            // themselves and any nearby viewers, mirroring
-                            // C# MapObject.BroadcastHealthChange.
-                            let health_percent: u8 = {
-                                let w = world_for_tick.lock().unwrap();
-                                if let Some((max_hp, _)) = w.player_max_hp_mp(session_id) {
-                                    if max_hp > 0 {
-                                        ((new_hp as i64 * 100 / max_hp as i64)
-                                            .clamp(0, 100)) as u8
-                                    } else {
-                                        0
-                                    }
-                                } else {
-                                    0
-                                }
-                            };
-
-                            let viewers = {
-                                let w = world_for_tick.lock().unwrap();
-                                w.sessions_in_range_for_map(
-                                    map_index,
-                                    x,
-                                    y,
-                                    LoginConnection::DATA_RANGE,
-                                )
-                            };
-
-                            let health_pkt = crystal_shared_proto::scene::SObjectHealth {
-                                object_id: session_id,
-                                percent: health_percent,
-                                expire: 5,
-                            };
-                            if let Ok(pkt) = health_pkt.encode() {
-                                let raw = pkt.encode();
-                                let mut outboxes =
-                                    outboxes_for_world_events.lock().unwrap();
-                                for sid in &viewers {
-                                    outboxes
-                                        .entry(*sid)
-                                        .or_default()
-                                        .push(raw.clone());
-                                }
-                                outboxes
-                                    .entry(session_id)
-                                    .or_default()
-                                    .push(raw);
-                            }
-
-                            if amount > 0 {
-                                let viewers = {
-                                    let w = world_for_tick.lock().unwrap();
-                                    w.sessions_in_range_for_map(
-                                        map_index,
-                                        x,
-                                        y,
-                                        LoginConnection::DATA_RANGE,
-                                    )
-                                };
-
-                                if !viewers.is_empty() {
-                                    let dmg_pkt = crystal_shared_proto::scene::SDamageIndicator {
-                                        damage: amount,
-                                        damage_type: 0,
-                                        object_id: session_id,
-                                    };
-                                    if let Ok(pkt) = dmg_pkt.encode() {
-                                        let raw = pkt.encode();
-                                        let mut outboxes =
-                                            outboxes_for_world_events.lock().unwrap();
-                                        for sid in &viewers {
-                                            outboxes
-                                                .entry(*sid)
-                                                .or_default()
-                                                .push(raw.clone());
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Optionally emit a Healing visual effect for the
-                            // player and nearby viewers when requested by the
-                            // world event (e.g. SafeZone healing). This
-                            // mirrors C# SpellEffect.Healing from Healing
-                            // SpellObjects without showing visuals for natural
-                            // regen or Revival ring heals.
-                            if show_healing_effect {
-                                let viewers = {
-                                    let w = world_for_tick.lock().unwrap();
-                                    w.sessions_in_range_for_map(
-                                        map_index,
-                                        x,
-                                        y,
-                                        LoginConnection::DATA_RANGE,
-                                    )
-                                };
-
-                                // SpellEffect.Healing has enum value 3 in the
-                                // original C# client.
-                                const HEALING_EFFECT: u8 = 3;
-                                let eff_pkt = SObjectEffect {
-                                    object_id: session_id,
-                                    effect: HEALING_EFFECT,
-                                    effect_type: 0,
-                                    delay_time: 0,
-                                    time: 0,
-                                };
-
-                                if let Ok(raw) = eff_pkt.encode() {
-                                    let encoded = raw.encode();
-                                    let mut outboxes =
-                                        outboxes_for_world_events.lock().unwrap();
-
-                                    // Always show the effect to the healed player.
-                                    outboxes
-                                        .entry(session_id)
-                                        .or_default()
-                                        .push(encoded.clone());
-
-                                    // Also broadcast to other nearby viewers.
-                                    for sid in viewers {
-                                        if sid == session_id {
-                                            continue;
-                                        }
-                                        outboxes
-                                            .entry(sid)
-                                            .or_default()
-                                            .push(encoded.clone());
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-
-                thread::sleep(tick);
-            }
-        });
+        let queues = Arc::clone(&outboxes);
+        let db = Arc::clone(&world_db);
+        thread::Builder::new().name("mir-world".into()).spawn(move || {
+            simulation::run(Arc::clone(&world_for_tick), move |events| {
+                tick::dispatch(&world_for_tick, &db, &queues, events);
+            });
+        })?;
     }
 
     // Load experience table from world::configs so we can compute
@@ -2098,7 +836,7 @@ async fn main() -> io::Result<()> {
         });
     }
 
-    tracing::info!("Rust Crystal stub server listening on {}", addr);
+    tracing::info!("1.76 服务端已启动，监听 {}", addr);
 
     run_server(addr, factory, cfg.max_ip, cfg.ip_block_seconds).await
 }

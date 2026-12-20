@@ -130,6 +130,10 @@ impl LoginConnection {
         }
 
         let trimmed = msg.message.trim();
+        // 共用聊天通道的英雄、坐骑和扩展仓库命令也受版本限制。
+        if trimmed.is_empty() || super::classic::blocked_command(trimmed) {
+            return;
+        }
         let mut rendered = trimmed.to_string();
         let mut linked_user_items: Vec<crystal_shared_proto::item_types::UserItemData> = Vec::new();
 
@@ -237,9 +241,7 @@ impl LoginConnection {
 
         // Mirror C# MirConnection.Chat: if the message exceeds Globals.MaxChatLength,
         // immediately disconnect the client with reason=2 (Packet Error).
-        // The exact MaxChatLength is defined in the C# Globals; here we
-        // conservatively treat anything over 255 characters as invalid.
-        if trimmed.chars().count() > 255 {
+        if msg.message.encode_utf16().count() > crystal_game_model::classic::MAX_CHAT_UTF16 {
             let pkt = SDisconnect { reason: 2 };
             let raw = pkt.encode();
             out.push(Self::encode_raw(raw));

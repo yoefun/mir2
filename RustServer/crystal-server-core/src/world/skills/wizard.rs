@@ -193,6 +193,7 @@ pub fn cast_fire_bang_ice_storm<P: WorldProvider>(
     }
 
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: player_x,
@@ -451,7 +452,7 @@ pub fn cast_blizzard<P: WorldProvider>(
     let next_tick_ms = base_time.saturating_add(tick_speed_ms);
 
     for (i, &(x, y)) in cells.iter().enumerate() {
-        world.add_map_spell(map_index, x, y, spell_id);
+        world.add_map_spell(map_index, x, y, spell_id, direction, i == 0);
         events.push(WorldEvent::MapSpellAdded {
             map_index,
             x,
@@ -484,6 +485,7 @@ pub fn cast_blizzard<P: WorldProvider>(
     // Drive caster animation and local cooldown via ObjectMagic + Magic,
     // mirroring the FireBang/IceStorm pattern.
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: player_x,
@@ -561,6 +563,7 @@ pub fn cast_lightning<P: WorldProvider>(
     // viewers. Lightning itself does not rely on a specific target point for
     // visuals, only the caster's location and facing direction.
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: player_x,
@@ -1099,7 +1102,7 @@ pub fn cast_fire_wall<P: WorldProvider>(
     let next_tick_ms = base_time.saturating_add(tick_speed_ms);
 
     for &(x, y) in &cells {
-        world.add_map_spell(map_index, x, y, fw_spell_id);
+        world.add_map_spell(map_index, x, y, fw_spell_id, direction, false);
         events.push(WorldEvent::MapSpellAdded {
             map_index,
             x,
@@ -1124,6 +1127,7 @@ pub fn cast_fire_wall<P: WorldProvider>(
     world.level_up_magic_for_player(session_id, Spell::FireWall as u8, events);
 
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: player_x,
@@ -1863,6 +1867,7 @@ pub fn cast_ice_thrust<P: WorldProvider>(
 
     // Visuals (ObjectMagic + Magic) and cooldown tracking.
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: caster_x,
@@ -1956,6 +1961,7 @@ pub fn cast_electric_shock<P: WorldProvider>(
     };
 
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x: caster_x,

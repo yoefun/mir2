@@ -37,6 +37,7 @@ pub struct SUserInformation {
     pub expanded_storage_expiry_binary: i64,
     /// Raw ClientMagic.Save(writer) bytes for each learned magic.
     pub magics: Vec<Vec<u8>>,
+    pub quest_inventory: Vec<Option<UserItemData>>,
     pub summoned_creature_type: u8,
     pub creature_summoned: bool,
     pub allow_observe: bool,
@@ -265,8 +266,7 @@ impl SUserInformation {
     pub fn encode(&self) -> io::Result<RawPacket> {
         let empty_inv: Vec<Option<UserItemData>> = Vec::new();
         let empty_eq: Vec<Option<UserItemData>> = Vec::new();
-        let empty_quest: Vec<Option<UserItemData>> = Vec::new();
-        self.encode_with_items(&empty_inv, &empty_eq, &empty_quest)
+        self.encode_with_items(&empty_inv, &empty_eq, &self.quest_inventory)
     }
 
     pub fn encode_with_items(
@@ -414,8 +414,8 @@ impl SUserInformation {
         })
     }
 
-    /// Decode only the subset that this module knows how to encode (no inventory/equipment,
-    /// no magics/creatures). This is primarily for roundtrip tests of the Rust implementation.
+    /// Inventory and equipment are refreshed separately by UserSlotsRefresh.
+    /// Preserve each variable-length ClientMagic record in wire order.
     pub fn decode(payload: &[u8]) -> io::Result<Self> {
         let mut c = Cursor::new(payload);
 
@@ -509,11 +509,13 @@ impl SUserInformation {
                 "SUserInformation quest inventory length must be 40",
             ));
         }
+        let mut quest_inventory = Vec::with_capacity(quest_len as usize);
         for _ in 0..quest_len {
-            let has_item = read_bool(&mut c)?;
-            if has_item {
-                let _ = UserItemData::decode(&mut c)?;
-            }
+            quest_inventory.push(if read_bool(&mut c)? {
+                Some(UserItemData::decode(&mut c)?)
+            } else {
+                None
+            });
         }
 
         let gold = read_u32_le(&mut c)?;
@@ -523,11 +525,17 @@ impl SUserInformation {
         let expanded_storage_expiry_binary = read_i64_le(&mut c)?;
 
         let magics_count = read_i32_le(&mut c)?;
-        if magics_count != 0 {
+        if !(0..=256).contains(&magics_count) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "SUserInformation decode only supports zero magics",
+                "invalid magic count",
             ));
+        }
+        let mut magics = Vec::with_capacity(magics_count as usize);
+        for _ in 0..magics_count {
+            let start = c.position() as usize;
+            crate::magic::ClientMagic::decode(&mut c)?;
+            magics.push(payload[start..c.position() as usize].to_vec());
         }
 
         let creatures_count = read_i32_le(&mut c)?;
@@ -545,6 +553,7 @@ impl SUserInformation {
         let observer = read_bool(&mut c)?;
 
         Ok(SUserInformation {
+            quest_inventory,
             object_id,
             real_id,
             name,
@@ -569,7 +578,7 @@ impl SUserInformation {
             credit,
             has_expanded_storage,
             expanded_storage_expiry_binary,
-            magics: Vec::new(),
+            magics,
             summoned_creature_type,
             creature_summoned,
             allow_observe,

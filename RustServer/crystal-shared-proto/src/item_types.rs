@@ -28,11 +28,9 @@ impl StatsMap {
 
     pub fn decode<R: Read>(r: &mut R) -> io::Result<Self> {
         let count = read_i32_le(r)?;
-        if count < 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "negative stats count",
-            ));
+        // C# Stats 按 byte 枚举键保存，不能在检查之前按外部计数申请内存。
+        if !(0..=256).contains(&count) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid stats count"));
         }
         let mut entries = Vec::with_capacity(count as usize);
         for _ in 0..count {

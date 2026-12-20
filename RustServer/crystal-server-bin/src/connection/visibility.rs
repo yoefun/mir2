@@ -4,6 +4,7 @@ use crystal_server_core::world;
 use crystal_server_core::world::WorldProvider;
 use crystal_server_core::world::types::{Monster, PetKind};
 use crystal_shared_proto::scene::{
+    SObjectSpell,
     SObjectHealth,
     SObjectMonster,
     SObjectNpc,
@@ -106,23 +107,37 @@ impl LoginConnection {
         100
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn send_monsters_for_map(&self, map_index: i32, out: &mut Vec<Vec<u8>>) {
-        let now_ms = {
-            let world = self.world.lock().unwrap();
-            world.current_time_ms()
-        };
-        let monsters = {
-            let world = self.world.lock().unwrap();
-            world.monsters_for_map(map_index)
+    pub(super) fn sync_ground(&mut self,effects:Vec<world::ground::GroundEffect>,out:&mut Vec<Vec<u8>>){
+        if effects.is_empty() && self.known_ground.is_empty(){return}
+        let visible=effects.iter().map(|e|e.id).collect::<HashSet<_>>();
+        for &object_id in self.known_ground.difference(&visible){
+            if let Ok(raw)=(SObjectRemove{object_id}).encode(){out.push(Self::encode_raw(raw));}
+        }
+        for e in effects{
+            if self.known_ground.contains(&e.id){continue}
+            let packet=SObjectSpell{object_id:e.id,location_x:e.x,location_y:e.y,
+                spell:e.spell,direction:e.direction,param:e.param};
+            if let Ok(raw)=packet.encode(){out.push(Self::encode_raw(raw));}
+        }
+        self.known_ground=visible;
+    }
+
+    pub(crate) fn update_visibility(&mut self, out: &mut Vec<Vec<u8>>) {
+        if self.current_map_index == 0 { return; }
+        let range = Self::DATA_RANGE;
+        let map_index = self.current_map_index;
+        let (now_ms,visible_monster_ids,added,npcs,effects)={
+            let world=self.world.lock().unwrap();
+            let (visible,added)=world.monster_view_changes(self.session_id,range as u32,&self.known_monsters);
+            (world.current_time_ms(),visible,added,
+                world.npc_indices_in_view(self.session_id,range as u32),
+                world.ground_in_view(self.session_id,range as u32))
         };
 
-        for monster in monsters {
+        for (monster, revealed) in &added {
             if let Some(info) = self.world_db.get_monster_info(monster.monster_index) {
-                // Mirror C# MonsterObject.Name and the Extra flag used for
-                // summoned pets: when a monster is a pet owned by a player,
-                // show its name as "GameName(OwnerName)" and mark
-                // extra=true so the client can treat it as a pet.
+                // As in send_monsters_for_map, mark summoned pets and
+                // include the owner's name in the pet's display name.
                 let (name, name_colour_argb, extra) = if monster.is_pet {
                     let base_name = info.name.clone();
 
@@ -150,10 +165,21 @@ impl LoginConnection {
                     (info.name.clone(), -1, false)
                 };
 
-                // For Taoist pets, override the Image field to match the
-                // client Monster enum used for visuals instead of relying
-                // purely on the DB image. This ensures Shinsu/HolyDeva use the
-                // correct sprite IDs for their special animations.
+                // debug!(
+                //     "update_visibility: session_id={} new monster id={} index={} name={} is_pet={} map={} pos=({}, {})",
+                //     self.session_id,
+                //     monster.id,
+                //     monster.monster_index,
+                //     info.name,
+                //     monster.is_pet,
+                //     map_index,
+                //     monster.x,
+                //     monster.y
+                // );
+
+                // Mirror the pet image override used in
+                // send_monsters_for_map so that Taoist pets use the
+                // correct Monster enum IDs for client-side animations.
                 let image: u16 = if monster.is_pet {
                     match monster.pet_kind {
                         Some(PetKind::TaoistShinsu) => {
@@ -182,9 +208,9 @@ impl LoginConnection {
                     effect: info.effect,
                     ai: info.ai,
                     light: info.light,
-                    dead: false,
+                    dead: monster.dead,
                     skeleton: false,
-                    poison: 0,
+                    poison: monster.current_poison_mask,
                     hidden: false,
                     shock_time: if monster.shock_time_ms > 0 {
                         monster.shock_time_ms.saturating_sub(now_ms).max(0)
@@ -199,260 +225,34 @@ impl LoginConnection {
                 if let Ok(raw) = packet.encode() {
                     out.push(Self::encode_raw(raw));
                 }
-            }
-        }
-    }
 
-    #[allow(dead_code)]
-    pub(crate) fn send_npcs_for_map(&self, map_index: i32, out: &mut Vec<Vec<u8>>) {
-        for npc in self
-            .world_db
-            .npc_infos
-            .iter()
-            .filter(|n| n.map_index == map_index)
-        {
-            let npc_object_id = super::npc_object_id(npc.index);
-            let packet = SObjectNpc {
-                object_id: npc_object_id,
-                name: npc.name.clone(),
-                // Match C# NPCObject default: NameColour = Color.Lime.
-                name_colour_argb: 0xFF00FF00u32 as i32,
-                image: npc.image,
-                // Match default NPCInfo.Colour.ToArgb(), which is 0 unless
-                // explicitly overridden for special NPCs like flags.
-                colour_argb: 0,
-                location_x: npc.location_x,
-                location_y: npc.location_y,
-                direction: 0,
-                quest_ids: npc.collect_quest_indexes.clone(),
-            };
-            if let Ok(raw) = packet.encode() {
-                out.push(Self::encode_raw(raw));
-            }
-        }
-    }
-
-    pub(crate) fn update_visibility(&mut self, out: &mut Vec<Vec<u8>>) {
-        if self.current_map_index == 0 {
-            return;
-        }
-
-        let range = Self::DATA_RANGE;
-        let map_index = self.current_map_index;
-        let now_ms = {
-            let world = self.world.lock().unwrap();
-            world.current_time_ms()
-        };
-
-        // Monsters in view. Start with the generic visibility query based on
-        // DATA_RANGE around the player.
-        let mut monsters_in_view = {
-            let world = self.world.lock().unwrap();
-            world.monsters_in_view_for_map(map_index, self.current_x, self.current_y, range)
-        };
-
-        // Always keep this player's own summoned pets visible regardless of
-        // distance, so that pets like Shinsu do not visually disappear while
-        // still attacking when they move outside the normal DATA_RANGE
-        // rectangle. This mirrors the original server behaviour where your
-        // own pets remain tracked even when they momentarily stray.
-        {
-            let world = self.world.lock().unwrap();
-            let all_monsters = world.monsters_for_map(map_index);
-
-            for m in all_monsters.into_iter().filter(|m| {
-                m.is_pet && m.owner_session_id == Some(self.session_id)
-            }) {
-                if !monsters_in_view.iter().any(|existing| existing.id == m.id) {
-                    monsters_in_view.push(m);
-                }
-            }
-        }
-
-        let mut visible_monster_ids: HashSet<u64> = HashSet::new();
-
-        for monster in &monsters_in_view {
-            visible_monster_ids.insert(monster.id);
-
-            if !self.known_monsters.contains(&monster.id) {
-                if let Some(info) = self.world_db.get_monster_info(monster.monster_index) {
-                    // As in send_monsters_for_map, mark summoned pets and
-                    // include the owner's name in the pet's display name.
-                    let (name, name_colour_argb, extra) = if monster.is_pet {
-                        let base_name = info.name.clone();
-
-                        let owner_name = monster.owner_session_id.and_then(|sid| {
-                            let map = self.player_summaries.lock().ok()?;
-                            map.get(&sid).map(|p| p.name.clone())
-                        });
-
-                        let name = match owner_name {
-                            Some(owner) if !owner.is_empty() => {
-                                format!("{}({})", base_name, owner)
-                            }
-                            _ => base_name,
-                        };
-
-                        let owner_colour = monster.owner_session_id.and_then(|sid| {
-                            let map = self.player_summaries.lock().ok()?;
-                            map.get(&sid).map(|p| p.name_colour_argb)
-                        });
-
-                        let name_colour_argb = owner_colour.unwrap_or(-1);
-
-                        (name, name_colour_argb, true)
-                    } else {
-                        (info.name.clone(), -1, false)
-                    };
-
-                    // debug!(
-                    //     "update_visibility: session_id={} new monster id={} index={} name={} is_pet={} map={} pos=({}, {})",
-                    //     self.session_id,
-                    //     monster.id,
-                    //     monster.monster_index,
-                    //     info.name,
-                    //     monster.is_pet,
-                    //     map_index,
-                    //     monster.x,
-                    //     monster.y
-                    // );
-
-                    // Mirror the pet image override used in
-                    // send_monsters_for_map so that Taoist pets use the
-                    // correct Monster enum IDs for client-side animations.
-                    let image: u16 = if monster.is_pet {
-                        match monster.pet_kind {
-                            Some(PetKind::TaoistShinsu) => {
-                                if monster.special_mode {
-                                    Monster::Shinsu1.as_u16()
-                                } else {
-                                    Monster::Shinsu.as_u16()
-                                }
-                            }
-                            Some(PetKind::TaoistHolyDeva) => Monster::HolyDeva.as_u16(),
-                            Some(PetKind::TaoistSkeleton) => Monster::BoneFamiliar.as_u16(),
-                            _ => info.image,
-                        }
-                    } else {
-                        info.image
-                    };
-
-                    let packet = SObjectMonster {
+                // 心灵启示进行中途进入视野的玩家只收到剩余时长。宠物始终带初始血量。
+                if let Some(expire) = revealed.or_else(|| monster.is_pet.then_some(5)) {
+                    let max = monster.max_hp(info);
+                    let health = SObjectHealth {
                         object_id: monster.id as u32,
-                        name,
-                        name_colour_argb,
-                        location_x: monster.x,
-                        location_y: monster.y,
-                        image,
-                        direction: monster.direction,
-                        effect: info.effect,
-                        ai: info.ai,
-                        light: info.light,
-                        dead: monster.dead,
-                        skeleton: false,
-                        poison: 0,
-                        hidden: false,
-                        shock_time: if monster.shock_time_ms > 0 {
-                            monster.shock_time_ms.saturating_sub(now_ms).max(0)
-                        } else {
-                            0
-                        },
-                        binding_shot_center: false,
-                        extra,
-                        extra_byte: 0,
-                        buffs: Vec::new(),
+                        percent: (i64::from(monster.hp) * 100 / i64::from(max)).clamp(0, 100) as u8,
+                        expire,
                     };
-                    if let Ok(raw) = packet.encode() {
-                        out.push(Self::encode_raw(raw));
-                    }
-
-                    // For summoned pets, also send an initial ObjectHealth so
-                    // the client can render the pet HP bar, approximating the
-                    // C# MapObject.BroadcastHealthChange behaviour for
-                    // monsters with Master=player.
-                    if monster.is_pet {
-                        let health = SObjectHealth {
-                            object_id: monster.id as u32,
-                            percent: 100,
-                            // Use a small expire window; the client will
-                            // refresh this when the pet actually takes
-                            // damage.
-                            expire: 5,
-                        };
-                        if let Ok(pkt) = health.encode() {
-                            out.push(Self::encode_raw(pkt));
-                        }
+                    if let Ok(pkt) = health.encode() {
+                        out.push(Self::encode_raw(pkt));
                     }
                 }
             }
         }
 
-        // Monsters leaving view.
-        let removed_monsters: Vec<u64> = self
-            .known_monsters
-            .iter()
-            .filter(|id| !visible_monster_ids.contains(id))
-            .cloned()
-            .collect();
-
-        for id in removed_monsters {
-            // Do not remove this session's own summoned pets purely due to
-            // visibility pruning. Pets like Shinsu/HolyDeva should remain in
-            // view while they are alive, even if they move outside the normal
-            // DATA_RANGE rectangle. We verify existence and ownership via the
-            // world state before deciding whether to send SObjectRemove.
-            let mut skip_remove = false;
-            {
-                let world = self.world.lock().unwrap();
-                let monsters = world.monsters_for_map(map_index);
-
-                if let Some(m) = monsters.iter().find(|m| m.id == id) {
-                    if m.is_pet && m.owner_session_id == Some(self.session_id) {
-                        skip_remove = true;
-                        // debug!(
-                        //     "update_visibility: session_id={} skipping remove for own pet id={} index={} map={} pos=({}, {})",
-                        //     self.session_id,
-                        //     m.id,
-                        //     m.monster_index,
-                        //     map_index,
-                        //     m.x,
-                        //     m.y
-                        // );
-                    }
-                }
-            }
-
-            if skip_remove {
-                continue;
-            }
-
-            // debug!(
-            //     "update_visibility: session_id={} removing monster id={} from view on map={}",
-            //     self.session_id,
-            //     id,
-            //     map_index
-            // );
-
+        for &id in self.known_monsters.difference(&visible_monster_ids) {
             let pkt = SObjectRemove { object_id: id as u32 };
-            if let Ok(raw) = pkt.encode() {
-                out.push(Self::encode_raw(raw));
-            }
+            if let Ok(raw) = pkt.encode() { out.push(Self::encode_raw(raw)); }
         }
-
+        self.sync_ground(effects,out);
         self.known_monsters = visible_monster_ids;
 
         // NPCs in view.
         let mut visible_npc_ids: HashSet<i32> = HashSet::new();
 
-        for npc in self
-            .world_db
-            .npc_infos
-            .iter()
-            .filter(|n| n.map_index == map_index)
-        {
-            if (npc.location_x - self.current_x).abs() <= range
-                && (npc.location_y - self.current_y).abs() <= range
-            {
+        for i in npcs {
+            if let Some(npc)=self.world_db.npc_infos.get(i) {
                 visible_npc_ids.insert(npc.index);
 
                 if !self.known_npcs.contains(&npc.index) {
@@ -466,7 +266,7 @@ impl LoginConnection {
                         location_x: npc.location_x,
                         location_y: npc.location_y,
                         direction: 0,
-                        quest_ids: npc.collect_quest_indexes.clone(),
+                        quest_ids: self.npc_quest_ids(npc,out),
                     };
                     if let Ok(raw) = packet.encode() {
                         out.push(Self::encode_raw(raw));
@@ -492,6 +292,10 @@ impl LoginConnection {
             }
         }
 
+        if self.open_npc.as_ref().is_some_and(|(id,_)|!visible_npc_ids.contains(id)){
+            self.close_forge_page(out);
+            self.clear_npc();
+        }
         self.known_npcs = visible_npc_ids;
 
         // Players in view.
@@ -576,9 +380,9 @@ impl LoginConnection {
                         (weapon, weapon_effect, armour, wing_effect, light, mount_type)
                     };
 
-                    let (is_hidden, is_riding_mount) = {
+                    let (is_hidden, is_riding_mount, (dead,poison,shield)) = {
                         let world = self.world.lock().unwrap();
-                        (world.player_hidden(sid), world.player_riding_mount(sid))
+                        (world.player_hidden(sid), world.player_riding_mount(sid),world.player_condition(sid))
                     };
 
                     let pkt = SObjectPlayer {
@@ -598,10 +402,10 @@ impl LoginConnection {
                         weapon,
                         weapon_effect,
                         armour,
-                        poison: 0,
-                        dead: false,
+                        poison,
+                        dead,
                         hidden: is_hidden,
-                        effect: 0,
+                        effect: if shield {6}else{0},
                         wing_effect,
                         extra: false,
                         mount_type,
@@ -674,23 +478,6 @@ impl LoginConnection {
                         out.push(Self::encode_raw(raw));
                     }
                 }
-            }
-        }
-
-        // Refresh ObjectHealth for all visible players so that head HP bars are
-        // visible even if the initial spawn-time packet was missed.
-        for sid in &visible_player_ids {
-            if *sid == self.session_id {
-                continue;
-            }
-            let percent = self.player_hp_percent_for_session(*sid);
-            let hp_pkt = SObjectHealth {
-                object_id: *sid,
-                percent,
-                expire: 30,
-            };
-            if let Ok(raw) = hp_pkt.encode() {
-                out.push(Self::encode_raw(raw));
             }
         }
 

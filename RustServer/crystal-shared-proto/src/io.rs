@@ -139,8 +139,12 @@ pub fn read_string<R: Read>(r: &mut R) -> io::Result<String> {
             "negative string length",
         ));
     }
-    let mut buf = vec![0u8; byte_count as usize];
-    r.read_exact(&mut buf)?;
+    // Allocate only what is actually present in the stream, even for a bad prefix.
+    let mut buf = Vec::with_capacity((byte_count as usize).min(4096));
+    r.take(byte_count as u64).read_to_end(&mut buf)?;
+    if buf.len() != byte_count as usize {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated string"));
+    }
     String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 

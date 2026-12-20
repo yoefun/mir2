@@ -1,0 +1,208 @@
+use super::{
+    dialogs::Panel,
+    front::{Click, Field, Front, Mode},
+    game::actors::Body,
+    layout::Section,
+    link::Link,
+    *,
+};
+use bevy::{
+    input::keyboard::KeyboardInput,
+    prelude::*,
+    state::app::StatesPlugin,
+    window::{Ime, PrimaryWindow},
+};
+use crystal_client_net::session::Phase;
+use crystal_shared_proto::{select::SelectInfo, user::SUserInformation};
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, StatesPlugin))
+        .init_resource::<Assets<Font>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<TextureAtlasLayout>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_event::<KeyboardInput>()
+        .add_event::<Ime>()
+        .insert_resource(ClientOptions {
+            data_dir: "test-assets-missing/Data".into(),
+            ..default()
+        })
+        .add_plugins(ScenePlugin);
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
+    app.world_mut().spawn(Camera2dBundle::default());
+    app.update();
+    app
+}
+
+fn click(app: &mut App, cmd: Click) {
+    app.world_mut().send_event(cmd);
+    app.update();
+}
+
+fn login_role(app: &mut App) {
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.phase = Phase::Select;
+    link.session.roles.push(SelectInfo {
+        index: 71,
+        name: "比奇城".into(),
+        level: 18,
+        class: 2,
+        gender: 1,
+        last_access_binary: 0,
+    });
+    link.session.selected = Some(71);
+    app.update();
+    app.update();
+}
+
+fn hero() -> SUserInformation {
+    SUserInformation {
+        quest_inventory: vec![None; 40],
+        object_id: 23,
+        real_id: 71,
+        name: "比奇城".into(),
+        guild_name: String::new(),
+        guild_rank: String::new(),
+        name_colour_argb: -1,
+        class: 2,
+        gender: 1,
+        level: 18,
+        location_x: 21,
+        location_y: 30,
+        direction: 1,
+        hair: 2,
+        hp: 68,
+        mp: 96,
+        experience: 10,
+        max_experience: 200,
+        level_effects: 0,
+        has_hero: false,
+        hero_behaviour: 0,
+        gold: 500,
+        credit: 0,
+        has_expanded_storage: false,
+        expanded_storage_expiry_binary: 0,
+        magics: vec![],
+        summoned_creature_type: 0,
+        creature_summoned: false,
+        allow_observe: false,
+        observer: false,
+    }
+}
+
+#[test]
+fn widgets_handle_clicks_chinese_ime_password_mask_and_mismatched_confirmation() {
+    let mut app = app();
+    let world = app.world_mut();
+    let mut buttons = world.query::<(&Click, &mut Interaction)>();
+    let (_, mut button) = buttons
+        .iter_mut(world)
+        .find(|(c, _)| matches!(c, Click::Mode(Mode::Register)))
+        .unwrap();
+    *button = Interaction::Pressed;
+    app.update();
+    let mut front = app.world_mut().resource_mut::<Front>();
+    assert_eq!(front.mode, Mode::Register);
+    front.replace(Field::Account, "player");
+    front.replace(Field::Password, "abc123");
+    front.replace(Field::Confirm, "abc1234");
+    assert!(!front.display(Field::Password, false).contains("abc"));
+    click(&mut app, Click::Submit);
+    assert_eq!(
+        app.world().resource::<Link>().session.status,
+        "两次输入的密码不一致"
+    );
+    login_role(&mut app);
+    click(&mut app, Click::Mode(Mode::Create));
+    let world = app.world_mut();
+    let window = world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world);
+    world.send_event(Ime::Preedit {
+        window,
+        value: "dao".into(),
+        cursor: None,
+    });
+    app.update();
+    assert_eq!(app.world().resource::<Front>().value(Field::Name), "");
+    app.world_mut().send_event(Ime::Commit {
+        window,
+        value: "道士甲".into(),
+    });
+    app.update();
+    assert_eq!(app.world().resource::<Front>().value(Field::Name), "道士甲");
+    let world = app.world_mut();
+    let mut buttons = world.query::<&Click>();
+    let classes: Vec<_> = buttons
+        .iter(world)
+        .filter_map(|c| match c {
+            Click::Class(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(classes.len(), 3);
+    assert!(classes.iter().all(|&c| c < 3));
+    click(&mut app, Click::Back);
+    assert_eq!(app.world().resource::<Front>().mode, Mode::Select);
+}
+
+#[test]
+fn full_scene_schedule_disposes_scoped_entities_and_keeps_idle_nodes_stable() {
+    let mut app = app();
+    login_role(&mut app);
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.phase = Phase::Playing;
+    link.session.play.user = Some(hero());
+    link.session.play.bag.inventory = vec![None; 46];
+    link.session.play.bag.equipment = vec![None; 14];
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(
+        *world.resource::<State<SceneState>>().get(),
+        SceneState::Game
+    );
+    let body = world.query_filtered::<Entity, With<Body>>().single(world);
+    let bases: Vec<_> = world
+        .query::<(Entity, &Section)>()
+        .iter(world)
+        .filter_map(|(e, s)| (*s == Section::Base).then_some(e))
+        .collect();
+    assert!(bases.len() > 35);
+    for panel in [
+        Panel::Inventory,
+        Panel::Character,
+        Panel::Social,
+        Panel::Skills,
+        Panel::Quests,
+        Panel::Guild,
+        Panel::Settings,
+    ] {
+        click(&mut app, Click::Panel(panel));
+        let world = app.world_mut();
+        assert!(world
+            .query::<&Section>()
+            .iter(world)
+            .any(|s| *s == Section::Popup));
+        click(&mut app, Click::Close);
+    }
+    let world = app.world_mut();
+    assert!(world
+        .query::<&Section>()
+        .iter(world)
+        .all(|s| *s == Section::Base));
+    assert!(bases.iter().all(|&e| world.get_entity(e).is_some()));
+    world.resource_mut::<Link>().end("断线");
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(
+        *world.resource::<State<SceneState>>().get(),
+        SceneState::Login
+    );
+    assert!(world.get_entity(body).is_none());
+    assert!(bases.iter().all(|&e| world.get_entity(e).is_none()));
+    assert_eq!(world.query::<&Camera2d>().iter(world).count(), 1);
+}

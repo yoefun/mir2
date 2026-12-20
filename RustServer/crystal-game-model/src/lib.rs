@@ -1,11 +1,29 @@
-//! Shared game model types for Crystal server/client.
-//! 当前仅作为占位和未来 ECS/双端共享数据结构的起点，暂未被任何 crate 使用。
+//! 双端共用的游戏规则。这里不依赖 Bevy、网络协议或数据库。
+
+pub mod classic;
+pub mod terrain;
+pub mod movement;
+pub mod locale;
+pub mod price;
 
 /// 逻辑坐标（格子为单位）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Position {
     pub x: i32,
     pub y: i32,
+}
+
+/// 一次动作的格子坐标与技能等级。动画和资源映射由客户端负责。
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct Cast{
+    pub at:u64,
+    pub owner:u32,
+    pub spell:u8,
+    pub level:u8,
+    pub direction:u8,
+    pub from:Position,
+    pub target_id:u32,
+    pub to:Position,
 }
 
 /// 简单朝向表示（与客户端现有协议含义保持一致）。
@@ -26,6 +44,3 @@ pub struct BasicAttributes {
     pub defence: i32,
     pub magic_defence: i32,
 }
-
-// 目前不会在任何 crate 中直接使用这些类型，
-// 仅作为未来共享模型/ECS 化的基础占位定义。

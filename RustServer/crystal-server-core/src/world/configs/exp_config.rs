@@ -68,6 +68,13 @@ fn load_exp_table(path: &Path) -> Vec<i64> {
         }
     }
 
+    // 从仓库根目录和打包目录启动时没有 ./Configs。使用配套 ExpList.ini 的默认曲线，
+    // 避免缺文件时每级只需 100 经验。自定义 INI 仍按 C# 规则沿用上一项。
+    if level_values.is_empty() {
+        const FIRST: [i64; 61] = [100, 200, 300, 400, 600, 900, 1_200, 1_700, 2_500, 6_000, 8_000, 10_000, 15_000, 30_000, 40_000, 50_000, 70_000, 100_000, 120_000, 140_000, 250_000, 300_000, 350_000, 400_000, 500_000, 700_000, 1_000_000, 1_400_000, 1_800_000, 2_000_000, 2_400_000, 2_800_000, 3_200_000, 3_600_000, 4_000_000, 4_800_000, 5_600_000, 8_200_000, 9_000_000, 12_000_000, 16_000_000, 30_000_000, 50_000_000, 80_000_000, 120_000_000, 160_000_000, 200_000_000, 250_000_000, 300_000_000, 350_000_000, 400_000_000, 480_000_000, 560_000_000, 640_000_000, 740_000_000, 840_000_000, 950_000_000, 1_000_000_000, 1_200_000_000, 1_350_000_000, 1_500_000_000];
+        return (1..=MAX_LEVEL).map(|lvl| FIRST.get(usize::from(lvl - 1)).copied()
+            .unwrap_or_else(|| (i64::from(lvl) - 46) * 100_000_000)).collect();
+    }
     let mut table = Vec::with_capacity(MAX_LEVEL as usize);
     // C# default starting value when reading ExpList.ini.
     let mut last: i64 = 100;
@@ -79,4 +86,16 @@ fn load_exp_table(path: &Path) -> Vec<i64> {
     }
 
     table
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_ini_uses_supplied_exp_curve() {
+        let t=load_exp_table(Path::new("missing/config/ExpList.ini"));
+        assert_eq!(t.len(),500);
+        assert_eq!((t[0],t[1],t[6],t[39],t[61],t[499]),(100,200,1200,12_000_000,1_600_000_000,45_400_000_000));
+        assert!(t.windows(2).all(|w|w[0]<w[1]));
+    }
 }

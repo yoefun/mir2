@@ -49,63 +49,20 @@ impl<P: WorldProvider> World<P> {
             return;
         }
 
-        let mut instances = Vec::new();
-
-        // Initialise respawn runtime state for this map if we have not already
-        // done so. For now we simply record the RespawnInfo entries together
-        // with their initial Count; World::update will later evolve this into
-        // a timed respawn system driven by delay/random_delay/respawn_ticks.
-        if !self.respawns.contains_key(&map_index) {
-            let mut runtimes = Vec::new();
-            for respawn in &map.info.respawns {
-                if respawn.monster_index <= 0 {
-                    continue;
-                }
-
-                // Ensure the monster definition exists in the DB; if not, skip.
-                if self
-                    .provider
-                    .get_monster_info(respawn.monster_index)
-                    .is_none()
-                {
-                    continue;
-                }
-
-                runtimes.push(RespawnRuntime {
-                    info: respawn.clone(),
-                    map_index,
-                    current_count: respawn.count,
-                    next_spawn_time_ms: 0,
-                    next_spawn_tick: 0,
-                    error_count: 0,
-                    route_points: self.load_route_points(&respawn.route_path),
-                });
-            }
-            self.respawns.insert(map_index, runtimes);
+        // 即使只有地下怪物也要标记地图已初始化，后续入场不能重复生成。
+        self.monsters.insert(map_index,Vec::new());
+        let mut runtimes=Vec::new();
+        for spawn in &map.info.respawns {
+            if spawn.monster_index<=0 || self.provider.get_monster_info(spawn.monster_index).is_none(){continue}
+            let spawned=self.create_monsters_from_respawn(map,spawn);
+            let current_count=spawned.len() as u16;
+            self.register_spawns(map_index,spawned);
+            runtimes.push(RespawnRuntime{
+                info:spawn.clone(),map_index,current_count,next_spawn_time_ms:0,
+                next_spawn_tick:0,error_count:0,route_points:self.load_route_points(&spawn.route_path)
+            });
         }
-
-        for respawn in &map.info.respawns {
-            if respawn.monster_index <= 0 {
-                continue;
-            }
-
-            // Ensure the monster definition exists in the DB; if not, skip.
-            if self
-                .provider
-                .get_monster_info(respawn.monster_index)
-                .is_none()
-            {
-                continue;
-            }
-
-            instances.extend(self.create_monsters_from_respawn(map, respawn));
-        }
-
-        for m in &instances {
-            self.add_monster_to_occupancy(m.id, m.map_index, m.x, m.y);
-        }
-
-        self.monsters.insert(map_index, instances);
+        self.respawns.insert(map_index,runtimes);
     }
 
     fn load_route_points(&self, route_path: &str) -> Option<Vec<RoutePoint>> {
@@ -146,6 +103,25 @@ impl<P: WorldProvider> World<P> {
         } else {
             Some(points)
         }
+    }
+
+    /// 只复制刚进入视野的怪物。宠物和主人同图时即使暂时超距也继续跟踪。
+    pub fn monster_view_changes(&self,sid:SessionId,range:u32,known:&std::collections::HashSet<u64>)
+        ->(std::collections::HashSet<u64>,Vec<(MonsterInstance,Option<u8>)>){
+        let mut visible=std::collections::HashSet::with_capacity(known.len());
+        let mut added=Vec::new();
+        if let Some(p)=self.players.get(&sid){
+            if let Some(list)=self.monsters.get(&p.map_index){
+                for m in list{
+                    if (m.x.abs_diff(p.x)<=range && m.y.abs_diff(p.y)<=range)
+                        || (m.is_pet && m.owner_session_id==Some(sid)){
+                        visible.insert(m.id);
+                        if !known.contains(&m.id){added.push((m.clone(),self.revealed_seconds(m.id as u32)));}
+                    }
+                }
+            }
+        }
+        (visible,added)
     }
 
     pub fn monsters_for_map(&self, map_index: i32) -> Vec<MonsterInstance> {
@@ -197,11 +173,6 @@ impl<P: WorldProvider> World<P> {
         // stats). This runs independently of SafeZone healing.
         self.process_player_regen(now_ms, &mut events);
 
-        // Process player poisons after regen, approximating the C# ordering
-        // of ProcessRegen followed by ProcessPoison on HumanObject.
-        self.process_player_poison(now_ms, &mut events);
-
-        self.process_player_pk(now_ms);
 
         // Process Taoist Reincarnation timers so that expired attempts are
         // cancelled and appropriate notifications are emitted.
@@ -221,7 +192,6 @@ impl<P: WorldProvider> World<P> {
             }
         }
 
-        self.process_fire_walls(now_ms, &mut events);
 
         self.process_monster_buffs(now_ms);
 
@@ -322,12 +292,7 @@ impl<P: WorldProvider> World<P> {
                 continue;
             }
 
-            for m in &spawned {
-                self.add_monster_to_occupancy(m.id, m.map_index, m.x, m.y);
-            }
-
-            let monsters_on_map = self.monsters.entry(map_index).or_default();
-            monsters_on_map.extend(spawned);
+            self.register_spawns(map_index,spawned);
 
             if let Some(runtimes) = self.respawns.get_mut(&map_index) {
                 if let Some(rt) = runtimes.get_mut(rt_index) {
@@ -353,6 +318,10 @@ impl<P: WorldProvider> World<P> {
             );
         }
 
+        self.process_burrows(now_ms,&mut events);
+        self.process_support(now_ms,&mut events);
+        self.process_player_poison(now_ms, &mut events);
+        self.process_fire_walls(now_ms,&mut events);
         self.process_monster_ai(now_ms, &mut events);
         self.process_guard_ai(now_ms, &mut events);
 
@@ -361,7 +330,9 @@ impl<P: WorldProvider> World<P> {
         // magic-based attacks (drops/experience attribution, etc.).
         self.process_monster_poison(now_ms, &mut events);
 
+        self.process_strikes(now_ms, &mut events);
         self.process_pending_magic_hits(now_ms, &mut events);
+        self.process_player_pk(now_ms,&mut events);
 
         // After processing combat and AI for this tick, remove any monsters
         // whose corpses have expired. This mirrors C# MonsterObject.Dead /
@@ -371,301 +342,6 @@ impl<P: WorldProvider> World<P> {
         self.cleanup_dead_monsters(now_ms);
 
         events
-    }
-
-    fn process_fire_walls(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
-        if self.fire_walls.is_empty() {
-            return;
-        }
-
-        let instances = std::mem::take(&mut self.fire_walls);
-        let mut remaining = Vec::new();
-
-        for mut fw in instances {
-            let spell_id = fw.spell_id;
-            // C# SpellObject.Process has special handling for FireWall:
-            // - If Caster becomes null, or
-            // - If CurrentMap != Caster.CurrentMap
-            // then the spell object is removed immediately, even before
-            // ExpireTime. We approximate this by checking whether the caster
-            // player still exists on the same map.
-            let caster_ok = match self.players.get(&fw.caster_session_id) {
-                Some(p) if p.map_index == fw.map_index => true,
-                _ => false,
-            };
-
-            if !caster_ok {
-                tracing::debug!(
-                    "[firewall] removed because caster invalid: map_index={} caster_session_id={} value={} now_ms={} expire_time_ms={} cell_count={}",
-                    fw.map_index,
-                    fw.caster_session_id,
-                    fw.value,
-                    now_ms,
-                    fw.expire_time_ms,
-                    fw.cells.len(),
-                );
-                for &(x, y) in &fw.cells {
-                    self.remove_map_spell(fw.map_index, x, y, spell_id);
-                    events.push(WorldEvent::MapSpellRemoved {
-                        map_index: fw.map_index,
-                        x,
-                        y,
-                        spell: spell_id,
-                    });
-                }
-                continue;
-            }
-
-            if now_ms > fw.expire_time_ms {
-                tracing::debug!(
-                    "[firewall] removed because expired: map_index={} caster_session_id={} value={} now_ms={} expire_time_ms={} cell_count={}",
-                    fw.map_index,
-                    fw.caster_session_id,
-                    fw.value,
-                    now_ms,
-                    fw.expire_time_ms,
-                    fw.cells.len(),
-                );
-                for &(x, y) in &fw.cells {
-                    self.remove_map_spell(fw.map_index, x, y, spell_id);
-                    events.push(WorldEvent::MapSpellRemoved {
-                        map_index: fw.map_index,
-                        x,
-                        y,
-                        spell: spell_id,
-                    });
-                }
-                continue;
-            }
-
-            if now_ms >= fw.next_tick_ms {
-                let step = fw.tick_speed_ms.max(0);
-                if step > 0 {
-                    fw.next_tick_ms = now_ms.saturating_add(step);
-                } else {
-                    fw.next_tick_ms = now_ms;
-                }
-
-                let map_index = fw.map_index;
-                let caster_session_id = fw.caster_session_id;
-                let value = fw.value;
-
-                if value > 0 {
-                    // Damage monsters standing on any FireWall tile by
-                    // scheduling PendingMagicHit entries, reusing the common
-                    // monster damage + drops/experience pipeline.
-                    for &(cx, cy) in &fw.cells {
-                        if let Some(monsters) = self.monsters.get(&map_index) {
-                            for m in monsters.iter() {
-                                if m.hp <= 0 {
-                                    continue;
-                                }
-                                if m.x != cx || m.y != cy {
-                                    continue;
-                                }
-                                if !self.can_attack_monster(caster_session_id, map_index, m.id) {
-                                    continue;
-                                }
-
-                                let due_time_ms = now_ms;
-                                self.pending_magic_hits.push(PendingMagicHit {
-                                    due_time_ms,
-                                    attacker_session_id: caster_session_id,
-                                    map_index,
-                                    target_monster_id: m.id,
-                                    monster_index: m.monster_index,
-                                    spell_id,
-                                    damage: value,
-                                    damage_type: 0,
-                                });
-                            }
-                        }
-                    }
-
-                    // Damage players standing on any FireWall tile, using the
-                    // same PK and safe-zone rules as C#
-                    // PlayerObject.IsAttackTarget(HumanObject attacker) via
-                    // can_attack_player, and approximating DefenceType.MAC by
-                    // sampling MinMAC/MaxMAC and applying
-                    // DamageReductionPercent. We then route the actual
-                    // HP/death + PK logic through the unified
-                    // apply_player_hit_from_player helper so that FireWall
-                    // kills behave like other player-vs-player attacks.
-                    let mut player_targets: Vec<SessionId> = Vec::new();
-                    for (&sid, p) in &self.players {
-                        if p.map_index != map_index || p.dead || p.hp <= 0 {
-                            continue;
-                        }
-
-                        if !fw.cells.contains(&(p.x, p.y)) {
-                            continue;
-                        }
-
-                        if !self.can_attack_player(caster_session_id, sid) {
-                            continue;
-                        }
-
-                        player_targets.push(sid);
-                    }
-
-                    for sid in player_targets {
-                        // Compute FireWall damage against this player's
-                        // MAC/DR without mutating state; the unified helper
-                        // will handle HP/death and PK side-effects.
-                        let dmg = {
-                            let p = match self.players.get(&sid) {
-                                Some(p) => p,
-                                None => continue,
-                            };
-
-                            let stats = &p.stats.total;
-
-                            // Sample a MAC-based armour value similar to how
-                            // physical armour is sampled, but using
-                            // MinMAC/MaxMAC instead of MinAC/MaxAC.
-                            let min_mac = stats.get(Stat::MinMAC).max(0);
-                            let max_mac = stats.get(Stat::MaxMAC).max(min_mac);
-                            let mut dmg = value;
-
-                            if max_mac > 0 {
-                                let mut rng = thread_rng();
-                                let armour = rng.gen_range(min_mac..=max_mac);
-                                dmg = dmg.saturating_sub(armour);
-                            }
-
-                            if dmg <= 0 {
-                                0
-                            } else {
-                                // Apply generic damage reduction percent on
-                                // the defender, mirroring physical damage
-                                // handling.
-                                let dr_percent = stats.get(Stat::DamageReductionPercent);
-                                if dr_percent > 0 {
-                                    let clamped = dr_percent.clamp(0, 95);
-                                    dmg = dmg.saturating_mul(100 - clamped) / 100;
-                                }
-                                dmg
-                            }
-                        };
-
-                        if dmg <= 0 {
-                            continue;
-                        }
-
-                        self.apply_player_hit_from_player(
-                            caster_session_id,
-                            sid,
-                            map_index,
-                            dmg,
-                            0,
-                            None,
-                            None,
-                            None,
-                            true,
-                            events,
-                        );
-                    }
-                }
-            }
-
-            remaining.push(fw);
-        }
-
-        self.fire_walls = remaining;
-    }
-
-    fn process_monster_poison(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
-        for monsters in self.monsters.values_mut() {
-            for monster in monsters.iter_mut() {
-                if monster.hp <= 0 {
-                    continue;
-                }
-
-                let old_mask = monster.current_poison_mask;
-
-                if !monster.poisons.is_empty() {
-                    let mut idx = monster.poisons.len();
-                    while idx > 0 {
-                        idx -= 1;
-
-                        let mut remove = false;
-                        let (ptype, value, owner_sid) = {
-                            let poison = &mut monster.poisons[idx];
-
-                            if now_ms > poison.tick_time_ms {
-                                poison.time = poison.time.saturating_add(1);
-
-                                let step = poison.tick_speed_ms.max(0);
-                                poison.tick_time_ms = if step > 0 {
-                                    now_ms.saturating_add(step)
-                                } else {
-                                    now_ms
-                                };
-
-                                if poison.time >= poison.duration {
-                                    remove = true;
-                                }
-
-                                (
-                                    poison.poison_type,
-                                    poison.value.max(0),
-                                    poison.owner_session_id,
-                                )
-                            } else {
-                                // No tick this update; skip damage and keep the
-                                // current poison entry.
-                                (
-                                    poison.poison_type,
-                                    0,
-                                    poison.owner_session_id,
-                                )
-                            }
-                        };
-
-                        if remove {
-                            monster.poisons.remove(idx);
-                        }
-
-                        // For Green/Bleeding poisons applied by players, route the
-                        // damage through the existing PendingMagicHit pipeline so
-                        // that drops and experience attribution behave like other
-                        // magic-based attacks.
-                        if (ptype == PoisonType::Green || ptype == PoisonType::Bleeding)
-                            && value > 0
-                        {
-                            if let Some(attacker_sid) = owner_sid {
-                                self.pending_magic_hits.push(PendingMagicHit {
-                                    due_time_ms: now_ms,
-                                    attacker_session_id: attacker_sid,
-                                    map_index: monster.map_index,
-                                    target_monster_id: monster.id,
-                                    monster_index: monster.monster_index,
-                                    spell_id: Spell::Poisoning as u8,
-                                    damage: value,
-                                    damage_type: 0,
-                                });
-                            }
-                        }
-                    }
-                }
-
-                let mut mask: u16 = 0;
-                for poison in &monster.poisons {
-                    mask |= poison.poison_type.as_u16();
-                }
-                monster.current_poison_mask = mask;
-
-                if mask != old_mask {
-                    events.push(WorldEvent::ObjectPoisoned {
-                        object_id: monster.id,
-                        map_index: monster.map_index,
-                        x: monster.x,
-                        y: monster.y,
-                        poison: mask,
-                    });
-                }
-            }
-        }
     }
 
     fn process_pending_magic_hits(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
@@ -685,10 +361,11 @@ impl<P: WorldProvider> World<P> {
             self.apply_pending_magic_hit(hit, events);
         }
 
+        remaining.append(&mut self.pending_magic_hits);
         self.pending_magic_hits = remaining;
     }
 
-    fn apply_pending_magic_hit(&mut self, hit: PendingMagicHit, events: &mut Vec<WorldEvent>) {
+    pub(super) fn apply_pending_magic_hit(&mut self, hit: PendingMagicHit, events: &mut Vec<WorldEvent>) {
         let PendingMagicHit {
             due_time_ms: _,
             attacker_session_id,
@@ -700,58 +377,17 @@ impl<P: WorldProvider> World<P> {
             damage_type,
         } = hit;
 
-        if damage <= 0 {
+        if damage <= 0 && !(spell_id == Spell::TurnUndead as u8 && monster_index == -3) {
             return;
         }
 
-        // C#: SlashingBurst uses DelayedType.Magic with special AOE handling
-        // If monster_index == -1 and target_monster_id == 0, this is a SlashingBurst AOE hit
-        if spell_id == Spell::SlashingBurst as u8 && monster_index == -1 && target_monster_id == 0 {
-            self.apply_slashing_burst_aoe(attacker_session_id, map_index, damage, events);
-            return;
-        }
-
-        // C#: MagicBooster uses DelayedType.Magic to apply buff
-        // If monster_index == -2 and target_monster_id == 0, this is a MagicBooster buff
-        if spell_id == Spell::MagicBooster as u8 && monster_index == -2 && target_monster_id == 0 {
-            self.apply_magic_booster_buff(attacker_session_id, damage, events); // damage field contains bonus value
-            return;
-        }
-
-        // C#: TurnUndead uses DelayedType.Magic to kill undead monster
-        // If monster_index == -3, this is a TurnUndead instant kill
+        // 仅圣言术保留延时秒杀。突进连斩、魔法强化、吸血术及冰锥术不再分发。
         if spell_id == Spell::TurnUndead as u8 && monster_index == -3 {
             self.apply_turn_undead_kill(attacker_session_id, map_index, target_monster_id, events);
             return;
         }
-
-        // C#: Vampirism uses DelayedType.Magic to deal damage and accumulate healing
-        // If monster_index == -4, this is a Vampirism hit
-        if spell_id == Spell::Vampirism as u8 && monster_index == -4 {
-            self.apply_vampirism_hit(attacker_session_id, map_index, target_monster_id, events);
-            return;
-        }
-
-        // C#: IceThrust uses DelayedType.Magic to create 3x3 damage area
-        // If monster_index == -5, this is an IceThrust AOE hit
-        if spell_id == Spell::IceThrust as u8 && monster_index == -5 {
-            self.apply_ice_thrust_aoe(attacker_session_id, map_index, damage, target_monster_id, damage_type, events);
-            return;
-        }
-
-        // Look up monster definition for max HP, undead flag and drops/experience.
-        let (monster_exp, max_hp, monster_drops) = if let Some(info) =
-            self.provider.get_monster_info(monster_index)
-        {
-            (
-                info.experience,
-                info.stats.get(Stat::HP).max(1),
-                info.drops.clone(),
-            )
-        } else {
-            (0, 1, Vec::new())
-        };
-
+        let Some(info)=self.provider.get_monster_info(monster_index) else{return};
+        let monster_exp=info.experience;
         let strike_x;
         let strike_y;
         let strike_dir: u8;
@@ -780,17 +416,13 @@ impl<P: WorldProvider> World<P> {
                 if damage > 0 {
                     damage_done = damage;
 
-                    if damage >= m.hp {
-                        m.hp = 0;
-                        dead = true;
-                    } else {
-                        m.hp -= damage;
-                    }
+                    dead = m.take_damage(damage);
 
                     new_hp = if dead { 0 } else { m.hp.max(0) };
                 }
 
-                if max_hp > 0 {
+                let max_hp=m.max_hp(info);
+                if max_hp>0 {
                     let pct = (new_hp as i64 * 100 / max_hp as i64)
                         .clamp(0, 100) as u8;
                     health_percent = pct;
@@ -810,48 +442,6 @@ impl<P: WorldProvider> World<P> {
             return;
         }
 
-        if spell_id == Spell::TwinDrakeBlade as u8 {
-            if let Some(info) = self.provider.get_monster_info(monster_index) {
-                let target_resist = info.stats.get(Stat::PoisonResist).max(0);
-                let cfg = setup_config();
-                let weight = cfg.items.poison_attack_weight.max(1) as i32;
-                let mut rng = thread_rng();
-                let roll = rng.gen_range(0..weight.max(1));
-                if roll >= target_resist {
-                    if let Some(player) = self.players.get(&attacker_session_id) {
-                        if let Some(magic) = player
-                            .magics
-                            .iter()
-                            .find(|m| m.spell == Spell::TwinDrakeBlade as u8)
-                        {
-                            let level = magic.level as i32;
-                            let check = rng.gen_range(0..20);
-                            if check <= level + 1 {
-                                let duration_secs: i64 = 2_i64.saturating_add(level as i64);
-                                let duration_ms = duration_secs.saturating_mul(1_000);
-                                let applied = self.apply_poison_to_monster_from_player(
-                                    attacker_session_id,
-                                    map_index,
-                                    target_monster_id,
-                                    PoisonType::Stun,
-                                    1,
-                                    duration_ms,
-                                    1_000,
-                                );
-
-                                if applied {
-                                    const TWIN_DRAKE_BLADE_EFFECT: u8 = 5;
-                                    events.push(WorldEvent::ObjectEffect {
-                                        session_id: attacker_session_id,
-                                        effect: TWIN_DRAKE_BLADE_EFFECT,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         events.push(WorldEvent::ObjectStruck {
             attacker_id: attacker_session_id,
@@ -863,7 +453,7 @@ impl<P: WorldProvider> World<P> {
             damage: damage_done,
             damage_type,
             health_percent,
-            show_struck: true,
+            show_struck: spell_id!=Spell::Poisoning as u8,
         });
 
         if !dead {
@@ -874,6 +464,9 @@ impl<P: WorldProvider> World<P> {
         self.mark_monster_dead(map_index, target_monster_id);
         let _ = self.apply_quest_kill_for_player(attacker_session_id, monster_index);
 
+        // 普通伤害无需复制掉落表，死亡时才读取本次所需条目。
+        let monster_drops=self.provider.get_monster_info(monster_index)
+            .map(|i|i.drops.clone()).unwrap_or_default();
         if !monster_drops.is_empty() {
             let (item_offset, gold_offset) = if let Some(p) = self.players.get(&attacker_session_id)
             {
@@ -885,31 +478,7 @@ impl<P: WorldProvider> World<P> {
                 (0, 0)
             };
 
-            let mut rng = thread_rng();
-            let mut total = crate::world::drop::DropRewardInfo {
-                items: Vec::new(),
-                gold: 0,
-            };
-
-            for d in &monster_drops {
-                // Mirror C# MonsterObject.Drop quest-required behaviour:
-                // skip quest-only drops when placing map items.
-                if d.quest_required {
-                    continue;
-                }
-
-                if let Some(r) = d.attempt_drop(
-                    self.drop_rate,
-                    item_offset,
-                    gold_offset,
-                    &mut rng,
-                ) {
-                    total.gold = total.gold.saturating_add(r.gold);
-                    if !r.items.is_empty() {
-                        total.items.extend(r.items);
-                    }
-                }
-            }
+            let total=self.roll_loot(attacker_session_id,&monster_drops,item_offset,gold_offset);
 
             if let Some(info) = self.provider.get_monster_info(monster_index) {
                 trace!(
@@ -1018,16 +587,7 @@ impl<P: WorldProvider> World<P> {
             }
         }
 
-        if monster_exp > 0 {
-            // Use the shared levelling helper so normal experience gain can
-            // trigger level-ups and associated ranking updates.
-            let _ = self.gain_experience_for_session(attacker_session_id, monster_exp, events);
-
-            events.push(WorldEvent::GainExperience {
-                session_id: attacker_session_id,
-                amount: monster_exp,
-            });
-        }
+        self.reward_monster_experience(attacker_session_id, monster_index, monster_exp, events);
 
         events.push(WorldEvent::MonsterDied {
             object_id: target_monster_id,
@@ -1076,10 +636,7 @@ impl<P: WorldProvider> World<P> {
                     monster.buffs.remove(idx);
                 }
 
-                monster.buff_stats.clear();
-                for b in &monster.buffs {
-                    monster.buff_stats.add(&b.stats);
-                }
+                monster.refresh_bonus_stats();
             }
         }
     }
@@ -1116,11 +673,11 @@ impl<P: WorldProvider> World<P> {
             // Snapshot hostile (non-pet) monsters on this map so that pets can
             // select nearby targets without borrowing conflicts while we
             // iterate over monsters mutably.
-            let hostile_monsters: Vec<(u64, i32, i32, i32)> = monsters
+            let hostile_monsters: Vec<(u64, i32, i32, i32)> = if monsters.iter().any(|m|m.is_pet && m.hp>0) { monsters
                 .iter()
                 .filter(|m| m.hp > 0 && !m.is_pet)
                 .map(|m| (m.id, m.monster_index, m.x, m.y))
-                .collect();
+                .collect() } else { Vec::new() };
 
             for monster in monsters.iter_mut() {
                 if monster.hp <= 0 {
@@ -1129,8 +686,14 @@ impl<P: WorldProvider> World<P> {
                     continue;
                 }
 
-	            if monster.is_pet
-	                && monster.pet_kind == Some(crate::world::types::PetKind::WizardTamed)
+                if monster.shock_time_ms>now_ms{
+                    monster.ai_state=MonsterAiState::Idle;
+                    monster.target_session_id=None;
+                    continue;
+                }
+                monster.shock_time_ms=0;
+                if monster.is_pet
+                    && monster.pet_kind == Some(crate::world::types::PetKind::WizardTamed)
 	                && monster.tame_until_ms > 0
 	                && now_ms >= monster.tame_until_ms
 	            {
@@ -1171,8 +734,8 @@ impl<P: WorldProvider> World<P> {
                         now_ms,
                         map_index,
                         &map,
-                        move_speed,
-                        attack_speed,
+                        move_speed.saturating_sub(u16::from(monster.max_pet_level)*130),
+                        attack_speed.saturating_sub(u16::from(monster.max_pet_level)*70),
                         monster,
                         &hostile_monsters,
                         &mut pending_pet_attacks,
@@ -1620,145 +1183,7 @@ impl<P: WorldProvider> World<P> {
         // Resolve pending monster attacks against players after we finish
         // iterating over the monsters map to avoid borrow conflicts.
         for (monster_id, map_index, target_sid, monster_index) in pending_attacks {
-            // Extract all needed player data before any borrows
-            let (player_x, player_y, player_dir, player_hp, player_dead, player_stats, player_poison_mask) = 
-                if let Some(p) = self.players.get(&target_sid) {
-                    if p.dead || p.hp <= 0 {
-                        continue;
-                    }
-                    (p.x, p.y, p.direction, p.hp, p.dead, p.stats.total.clone(), p.current_poison_mask)
-                } else {
-                    continue;
-                };
-            
-            let mut defender_stats: Stats = player_stats;
-
-            // Apply red-poison armour reduction for players by scaling
-            // MinAC/MaxAC when the defender currently has Red poison active,
-            // approximating C# HumanObject.ArmourRate.
-            let red_mask = PoisonType::Red.as_u16();
-            if (player_poison_mask & red_mask) != 0 {
-                let percent: i32 = 90;
-                let min_ac = defender_stats.get(Stat::MinAC);
-                let max_ac = defender_stats.get(Stat::MaxAC);
-                let scaled_min = (min_ac as i64 * percent as i64 / 100) as i32;
-                let scaled_max = (max_ac as i64 * percent as i64 / 100) as i32;
-                defender_stats.set(Stat::MinAC, scaled_min);
-                defender_stats.set(Stat::MaxAC, scaled_max);
-            }
-
-            let max_hp = defender_stats.get(Stat::HP).max(1);
-            if max_hp <= 0 {
-                continue;
-            }
-
-            let Some(info) = self.provider.get_monster_info(monster_index) else {
-                continue;
-            };
-
-            // Start from the static MonsterInfo stats and layer on any
-            // per-instance buff_stats that are currently active on this
-            // monster instance, mirroring C# MonsterObject.RefreshBuffs where
-            // Buff.Stats are added on top of base stats.
-            let mut attacker_stats: Stats = info.stats.clone();
-            if let Some(monsters) = self.monsters.get(&map_index) {
-                if let Some(m) = monsters.iter().find(|m| m.id == monster_id) {
-                    attacker_stats.add(&m.buff_stats);
-                }
-            }
-            let (hit, raw_damage, raw_damage_type) =
-                compute_physical_melee_with_crit(&attacker_stats, &defender_stats);
-
-            // Translate the helper's result into a concrete outcome.
-            //
-            // - When `hit` is false (Accuracy/Agility check failed) we emit a
-            //   Miss (damage_type = 1, damage = 0) without changing the
-            //   player's HP, mirroring C#'s BroadcastDamageIndicator(Miss).
-            // - When `hit` is true but raw_damage <= 0 (e.g. very high AC/DR)
-            //   we treat it as a fully absorbed hit and skip emitting any
-            //   event.
-            let (damage, damage_type, new_hp, dead) = if !hit {
-                let old_hp = player_hp.max(0);
-                (0, 1_u8, old_hp, false)
-            } else {
-                if raw_damage <= 0 {
-                    continue;
-                }
-
-                let damage = raw_damage;
-                
-                // Apply damage using the centralized damage system
-                let damage_type_enum = match raw_damage_type {
-                    0 => crate::world::types::DamageType::Physical,
-                    1 => crate::world::types::DamageType::Magical,
-                    _ => crate::world::types::DamageType::Physical,
-                };
-                
-                let (actual_damage, is_dead) = self.apply_damage_to_player(
-                    None, // Monster attacker, no session_id
-                    target_sid,
-                    damage,
-                    damage_type_enum,
-                    map_index,
-                    events,
-                );
-                
-                // Get player HP after damage is applied
-                let new_hp = self.players.get(&target_sid)
-                    .map(|p| p.hp.max(0))
-                    .unwrap_or(0);
-                let dead = is_dead;
-                (actual_damage, raw_damage_type, new_hp, dead)
-            };
-
-            let health_percent = ((new_hp as i64 * 100) / max_hp as i64)
-                .clamp(0, 100) as u8;
-
-            let show_struck = {
-                let now_ms = self.time_ms;
-                if let Some(p) = self.players.get_mut(&target_sid) {
-                    if now_ms >= p.next_struck_time_ms {
-                        p.next_struck_time_ms = now_ms.saturating_add(500);
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
-            };
-
-            events.push(WorldEvent::MonsterHitPlayer {
-                attacker_monster_id: monster_id,
-                session_id: target_sid,
-                map_index,
-                x: player_x,
-                y: player_y,
-                direction: player_dir,
-                damage,
-                damage_type,
-                health_percent,
-                show_struck,
-            });
-
-            if dead {
-                // 玩家被怪物击杀时，先尝试使用复活戒指复活，如果成功则不
-                // 进入死亡掉落流程。复活失败时，按与 PVP 相同的规则处理：
-                // 先清理该玩家的所有宠物/召唤物，再清理带 RemoveOnDeath
-                // 属性的 Buff，并根据 PlayerObject.Die -> DeathDrop /
-                // RedDeathDrop 规则计算装备/背包掉落。
-                if !self.try_revive_with_revival_ring(target_sid, events) {
-                    self.remove_all_pets_for_session(target_sid);
-                    self.clear_player_buffs_on_death(target_sid, events);
-                    self.apply_player_death_drops(target_sid, map_index, events);
-                    
-                    // Call default NPC Die page after player death
-                    // C#: CallDefaultNPC(DefaultNPCType.Die)
-                    events.push(WorldEvent::PlayerDied {
-                        session_id: target_sid,
-                    });
-                }
-            }
+            self.resolve_monster_attack(monster_id,map_index,target_sid,monster_index,events);
         }
 
         // Resolve pending pet attacks against monsters after the main AI loop,
@@ -1863,12 +1288,7 @@ impl<P: WorldProvider> World<P> {
                     if raw_damage > 0 {
                         damage_done = raw_damage;
 
-                        if raw_damage >= m.hp {
-                            m.hp = 0;
-                            dead = true;
-                        } else {
-                            m.hp -= raw_damage;
-                        }
+                        dead = m.take_damage(raw_damage);
 
                         new_hp = if dead { 0 } else { m.hp.max(0) };
                     }
@@ -1922,31 +1342,7 @@ impl<P: WorldProvider> World<P> {
                 if !monster_drops.is_empty() {
                     let item_offset = owner_stats.get(Stat::ItemDropRatePercent);
                     let gold_offset = owner_stats.get(Stat::GoldDropRatePercent);
-                    let mut rng = thread_rng();
-                    let mut total = crate::world::drop::DropRewardInfo {
-                        items: Vec::new(),
-                        gold: 0,
-                    };
-
-                    for d in &monster_drops {
-                        // Mirror C# MonsterObject.Drop quest-required behaviour:
-                        // skip quest-only drops when placing map items.
-                        if d.quest_required {
-                            continue;
-                        }
-
-                        if let Some(r) = d.attempt_drop(
-                            self.drop_rate,
-                            item_offset,
-                            gold_offset,
-                            &mut rng,
-                        ) {
-                            total.gold = total.gold.saturating_add(r.gold);
-                            if !r.items.is_empty() {
-                                total.items.extend(r.items);
-                            }
-                        }
-                    }
+                    let total=self.roll_loot(owner_sid,&monster_drops,item_offset,gold_offset);
 
                     // Place gold and item drops on the ground near the
                     // monster's last position, mirroring the player->monster
@@ -2041,16 +1437,7 @@ impl<P: WorldProvider> World<P> {
                     }
                 }
 
-                if monster_exp > 0 {
-                    // Attribute experience for pet kills via the same helper
-                    // so levels and rankings remain consistent.
-                    let _ = self.gain_experience_for_session(owner_sid, monster_exp, events);
-
-                    events.push(WorldEvent::GainExperience {
-                        session_id: owner_sid,
-                        amount: monster_exp,
-                    });
-                }
+                self.reward_monster_experience(owner_sid, target_monster_index, monster_exp, events);
 
                 events.push(WorldEvent::MonsterDied {
                     object_id: target_id,
@@ -2595,132 +1982,7 @@ impl<P: WorldProvider> World<P> {
         // Resolve pending guard hits against players using the same
         // MonsterHitPlayer model as generic monster AI.
         for (monster_id, map_index, target_sid, monster_index) in pending_guard_hits {
-            // Extract all needed player data before any borrows
-            let (player_x, player_y, player_dir, player_hp, player_dead, player_stats, player_poison_mask) = 
-                if let Some(p) = self.players.get(&target_sid) {
-                    if p.dead || p.hp <= 0 {
-                        continue;
-                    }
-                    (p.x, p.y, p.direction, p.hp, p.dead, p.stats.total.clone(), p.current_poison_mask)
-                } else {
-                    continue;
-                };
-            
-            let mut defender_stats: Stats = player_stats;
-
-            // Apply red-poison armour reduction for players by scaling
-            // MinAC/MaxAC when the defender currently has Red poison active,
-            // approximating C# HumanObject.ArmourRate.
-            let red_mask = PoisonType::Red.as_u16();
-            if (player_poison_mask & red_mask) != 0 {
-                let percent: i32 = 90;
-                let min_ac = defender_stats.get(Stat::MinAC);
-                let max_ac = defender_stats.get(Stat::MaxAC);
-                let scaled_min = (min_ac as i64 * percent as i64 / 100) as i32;
-                let scaled_max = (max_ac as i64 * percent as i64 / 100) as i32;
-                defender_stats.set(Stat::MinAC, scaled_min);
-                defender_stats.set(Stat::MaxAC, scaled_max);
-            }
-
-            let max_hp = defender_stats.get(Stat::HP).max(1);
-            if max_hp <= 0 {
-                continue;
-            }
-
-            let Some(info) = self.provider.get_monster_info(monster_index) else {
-                continue;
-            };
-
-            let mut attacker_stats: Stats = info.stats.clone();
-            if let Some(monsters) = self.monsters.get(&map_index) {
-                if let Some(m) = monsters.iter().find(|m| m.id == monster_id) {
-                    attacker_stats.add(&m.buff_stats);
-                }
-            }
-
-            let (hit, raw_damage, raw_damage_type) =
-                compute_physical_melee_with_crit(&attacker_stats, &defender_stats);
-
-            let (damage, damage_type, new_hp, dead) = if !hit {
-                let old_hp = player_hp.max(0);
-                (0, 1_u8, old_hp, false)
-            } else {
-                if raw_damage <= 0 {
-                    continue;
-                }
-
-                let damage = raw_damage;
-                
-                // Apply damage using the centralized damage system
-                let damage_type_enum = match raw_damage_type {
-                    0 => crate::world::types::DamageType::Physical,
-                    1 => crate::world::types::DamageType::Magical,
-                    _ => crate::world::types::DamageType::Physical,
-                };
-                
-                let (actual_damage, is_dead) = self.apply_damage_to_player(
-                    None, // Monster attacker, no session_id
-                    target_sid,
-                    damage,
-                    damage_type_enum,
-                    map_index,
-                    events,
-                );
-                
-                // Get player HP after damage is applied
-                let new_hp = self.players.get(&target_sid)
-                    .map(|p| p.hp.max(0))
-                    .unwrap_or(0);
-                let dead = is_dead;
-                (actual_damage, raw_damage_type, new_hp, dead)
-            };
-
-            let health_percent = ((new_hp as i64 * 100) / max_hp as i64)
-                .clamp(0, 100) as u8;
-
-            let show_struck = {
-                let now_ms = self.time_ms;
-                if let Some(p) = self.players.get_mut(&target_sid) {
-                    if now_ms >= p.next_struck_time_ms {
-                        p.next_struck_time_ms = now_ms.saturating_add(500);
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
-            };
-
-            events.push(WorldEvent::MonsterHitPlayer {
-                attacker_monster_id: monster_id,
-                session_id: target_sid,
-                map_index,
-                x: player_x,
-                y: player_y,
-                direction: player_dir,
-                damage,
-                damage_type,
-                health_percent,
-                show_struck,
-            });
-
-            if dead {
-                // 该分支处理另一类怪物对玩家的物理攻击（例如部分范围技能），
-                // 在玩家死亡时同样需要先尝试复活戒指，再触发宠物清理、
-                // 死亡 Buff 清理和掉落逻辑。
-                if !self.try_revive_with_revival_ring(target_sid, events) {
-                    self.remove_all_pets_for_session(target_sid);
-                    self.clear_player_buffs_on_death(target_sid, events);
-                    self.apply_player_death_drops(target_sid, map_index, events);
-                    
-                    // Call default NPC Die page after player death
-                    // C#: CallDefaultNPC(DefaultNPCType.Die)
-                    events.push(WorldEvent::PlayerDied {
-                        session_id: target_sid,
-                    });
-                }
-            }
+            self.resolve_monster_attack(monster_id,map_index,target_sid,monster_index,events);
         }
     }
 
@@ -2805,123 +2067,80 @@ impl<P: WorldProvider> World<P> {
         map: &map::Map,
         respawn: &RespawnInfo,
     ) -> Vec<MonsterInstance> {
-        let mut result = Vec::new();
+        let Some(info)=self.provider.get_monster_info(respawn.monster_index) else{return Vec::new()};
+        let base_hp=info.stats.get(Stat::HP).max(1);
+        let digging=info.ai==24;
+        let spread=i32::from(respawn.spread);
+        let x0=respawn.location_x.saturating_sub(spread).max(0);
+        let x1=respawn.location_x.saturating_add(spread).min(i32::from(map.width)-1);
+        let y0=respawn.location_y.saturating_sub(spread).max(0);
+        let y1=respawn.location_y.saturating_add(spread).min(i32::from(map.height)-1);
+        if x0>x1 || y0>y1 || respawn.count==0 {return Vec::new()}
 
-        // Build candidate walkable cells within the configured spread.
-        let spread = respawn.spread as i32;
-        let mut candidates: Vec<(i32, i32)> = Vec::new();
-
-        for &(wx, wy) in &map.walkable_cells {
-            let x = wx as i32;
-            let y = wy as i32;
-            if x <= respawn.location_x + spread
-                && x >= respawn.location_x - spread
-                && y <= respawn.location_y + spread
-                && y >= respawn.location_y - spread
-            {
-                candidates.push((x, y));
-            }
-        }
-
-        // No walkable candidates in range: mirror C# by skipping this respawn.
-        if candidates.is_empty() {
-            debug!(
-                "respawn: no walkable cells for map={} respawn_index={} loc=({}, {}) spread={}",
-                map.info.index,
-                respawn.respawn_index,
-                respawn.location_x,
-                respawn.location_y,
-                respawn.spread,
-            );
-            return result;
-        }
-
-        let needed = respawn.count as usize;
-        let len = candidates.len();
-        if len == 0 || needed == 0 {
-            return result;
-        }
-
-        // Determine base HP for this monster type from MonsterInfo stats.
-        let base_hp: i32 = self
-            .provider
-            .get_monster_info(respawn.monster_index)
-            .map(|info| info.stats.get(Stat::HP))
-            .unwrap_or(1)
-            .max(1);
-
-        let mut rng = thread_rng();
-
-        // For each monster we want to spawn, try a bounded number of times to
-        // find a candidate cell that is not currently occupied by any player or
-        // monster.
-        for _ in 0..needed {
-            let mut placed = false;
-
-            for _attempt in 0..8 {
-                let idx = rng.gen_range(0..len);
-                let (x, y) = candidates[idx];
-
-                if self.is_cell_blocked(map.info.index, x, y) {
-                    continue;
-                }
-
-                self.next_monster_id = self.next_monster_id.wrapping_add(1);
-
-                result.push(MonsterInstance {
-                    id: self.next_monster_id,
-                    monster_index: respawn.monster_index,
-                    map_index: map.info.index,
-                    x,
-                    y,
-                    home_x: x,
-                    home_y: y,
-                    direction: 0,
-                    hp: base_hp,
-                    is_pet: false,
-                    owner_session_id: None,
-                    pet_kind: None,
-                    respawn_index: respawn.respawn_index,
-                    ai_state: MonsterAiState::Idle,
-                    target_session_id: None,
-                    next_move_time_ms: 0,
-                    next_attack_time_ms: 0,
-                    search_time_ms: 0,
-                    roam_time_ms: 0,
-                    route_index: -1,
-                    route_wait_until_ms: 0,
-                    alone: false,
-                    alone_time_ms: 0,
-                    shock_time_ms: 0,
-                    rage_time_ms: 0,
-                    hallucination_time_ms: 0,
-                    buff_stats: Stats::default(),
-                    buffs: Vec::new(),
-                    special_mode: false,
-                    special_mode_until_ms: 0,
-                    special_mode_action_time_ms: 0,
-                    dead: false,
-                    dead_until_ms: 0,
-                    tame_until_ms: 0,
-                    poisons: Vec::new(),
-                    current_poison_mask: 0,
+        // 小范围刷怪不扫描整张地图。先做均匀抽样，仅在密集障碍区域用一次遍历兜底。
+        let mut result=Vec::with_capacity(usize::from(respawn.count));
+        let mut fallback=None;
+        let mut rng=thread_rng();
+        for _ in 0..respawn.count{
+            let free=|x,y| map.valid_point(x,y) && (digging || !self.is_cell_blocked(map.info.index,x,y));
+            let target=(0..16).find_map(|_|{
+                let (x,y)=(rng.gen_range(x0..=x1),rng.gen_range(y0..=y1));
+                free(x,y).then_some((x,y))
+            }).or_else(||{
+                let points=fallback.get_or_insert_with(||{
+                    use rand::seq::SliceRandom;
+                    let mut points=(x0..=x1).flat_map(|x|(y0..=y1).map(move |y|(x,y)))
+                        .filter(|&(x,y)|free(x,y)).collect::<Vec<_>>();
+                    points.shuffle(&mut rng);
+                    points
                 });
+                while let Some((x,y))=points.pop(){if free(x,y){return Some((x,y))}}
+                None
+            });
+            let Some((x,y))=target else{break};
+            self.next_monster_id=self.next_monster_id.wrapping_add(1);
+            if !digging{self.add_monster_to_occupancy(self.next_monster_id,map.info.index,x,y);}
+            result.push(MonsterInstance {
+                id: self.next_monster_id,
+                monster_index: respawn.monster_index,
+                map_index: map.info.index,
+                x,
+                y,
+                home_x: x,
+                home_y: y,
+                direction: 0,
+                hp: base_hp,
+                is_pet: false,
+                pet_level:0,max_pet_level:0,pet_experience:0,
+                owner_session_id: None,
+                pet_kind: None,
+                respawn_index: respawn.respawn_index,
+                ai_state: MonsterAiState::Idle,
+                target_session_id: None,
+                next_move_time_ms: 0,
+                next_attack_time_ms: 0,
+                search_time_ms: 0,
+                roam_time_ms: 0,
+                route_index: -1,
+                route_wait_until_ms: 0,
+                alone: false,
+                alone_time_ms: 0,
+                shock_time_ms: 0,
+                rage_time_ms: 0,
+                hallucination_time_ms: 0,
+                buff_stats: Stats::default(),
+                buffs: Vec::new(),
+                special_mode: false,
+                special_mode_until_ms: 0,
+                special_mode_action_time_ms: 0,
+                dead: false,
+                dead_until_ms: 0,
+                tame_until_ms: 0,
+                poisons: Vec::new(),
+                current_poison_mask: 0,
+            });
 
-                placed = true;
-                break;
-            }
-
-            if !placed {
-                trace!(
-                    "respawn: all candidate cells blocked for map={} respawn_index={} loc=({}, {}) spread={}",
-                    map.info.index,
-                    respawn.respawn_index,
-                    respawn.location_x,
-                    respawn.location_y,
-                    respawn.spread,
-                );
-            }
-        }
+    }
 
         result
     }
@@ -3071,827 +2290,18 @@ impl<P: WorldProvider> World<P> {
         }
     }
 
-    fn apply_slashing_burst_aoe(&mut self, attacker_session_id: SessionId, map_index: i32, damage: i32, events: &mut Vec<WorldEvent>) {
-        // C#: Map.cs ProcessDelayedAction - SlashingBurst
-        // for (int i = 0; i < count; i++) {
-        //     location = Functions.PointMove(location, dir, 1);
-        //     ... hit targets at location ...
-        // }
-        
-        let (caster_x, caster_y, direction) = match self.players.get(&attacker_session_id) {
-            Some(p) => (p.x, p.y, p.direction),
-            None => return,
-        };
 
-        let (dx, dy) = match direction {
-            0 => (0, -1),
-            1 => (1, -1),
-            2 => (1, 0),
-            3 => (1, 1),
-            4 => (0, 1),
-            5 => (-1, 1),
-            6 => (-1, 0),
-            7 => (-1, -1),
-            _ => (0, 0),
-        };
-
-        // C#: count = 1 (from DelayedAction data[5])
-        let count = 1;
-        let mut location_x = caster_x;
-        let mut location_y = caster_y;
-        let mut train = false;
-
-        for _i in 0..count {
-            location_x += dx;
-            location_y += dy;
-
-            // C#: if (!ValidPoint(location)) continue;
-            if location_x < 0 || location_y < 0 {
-                continue;
-            }
-
-            let map = match self.get_or_load_map(map_index) {
-                Some(m) => m,
-                None => continue,
-            };
-
-            if location_x >= map.width as i32 || location_y >= map.height as i32 {
-                continue;
-            }
-
-            // C#: Check targets at this location
-            // Players
-            let player_targets: Vec<SessionId> = {
-                self.players
-                    .iter()
-                    .filter_map(|(target_sid, target_player)| {
-                        if target_sid == &attacker_session_id {
-                            return None; // Skip self
-                        }
-                        if target_player.map_index != map_index
-                            || target_player.x != location_x
-                            || target_player.y != location_y
-                        {
-                            return None;
-                        }
-                        if target_player.dead || target_player.hp <= 0 {
-                            return None;
-                        }
-                        if !self.can_attack_player(attacker_session_id, *target_sid) {
-                            return None;
-                        }
-                        Some(*target_sid)
-                    })
-                    .collect()
-            };
-
-            for target_sid in player_targets {
-                let (damage_taken, _) = crate::world::combat::damage::apply_damage_to_player(
-                    self,
-                    Some(attacker_session_id),
-                    target_sid,
-                    damage,
-                    crate::world::types::DamageType::Physical, // C#: DefenceType.AC
-                    map_index,
-                    events,
-                );
-
-                if damage_taken > 0 {
-                    train = true;
-                }
-            }
-
-            // Monsters - collect data first to avoid borrow conflicts
-            let monster_targets: Vec<(u64, i32, i32, Stats)> = {
-                let attacker_stats = self.players.get(&attacker_session_id).map(|p| p.stats.total.clone()).unwrap_or_default();
-                if let Some(monsters) = self.monsters.get(&map_index) {
-                    monsters.iter()
-                        .filter_map(|monster| {
-                            if monster.hp <= 0 || monster.x != location_x || monster.y != location_y {
-                                return None;
-                            }
-                            
-                            let monster_index = monster.monster_index;
-                            let monster_info = match self.provider.get_monster_info(monster_index) {
-                                Some(info) => info,
-                                None => return None,
-                            };
-                            
-                            let mut defender_stats = monster_info.stats.clone();
-                            defender_stats.add(&monster.buff_stats);
-                            
-                            let (hit, raw_damage, _) = compute_physical_melee_with_crit(
-                                &attacker_stats,
-                                &defender_stats,
-                            );
-                            
-                            if hit && raw_damage > 0 {
-                                Some((monster.id, monster_index, monster.hp, defender_stats))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-
-            for (monster_id, monster_index, monster_hp, _defender_stats) in monster_targets {
-                let monster_info = match self.provider.get_monster_info(monster_index) {
-                    Some(info) => info,
-                    None => continue,
-                };
-                
-                let (hit, raw_damage, _) = compute_physical_melee_with_crit(
-                    &self.players.get(&attacker_session_id).map(|p| p.stats.total.clone()).unwrap_or_default(),
-                    &_defender_stats,
-                );
-                
-                if hit && raw_damage > 0 {
-                    let final_damage = damage.min(raw_damage);
-                    
-                    let (damage_done, new_hp, dead) = {
-                        if let Some(monsters) = self.monsters.get_mut(&map_index) {
-                            if let Some(m) = monsters.iter_mut().find(|m| m.id == monster_id) {
-                                let old_hp = m.hp;
-                                if final_damage >= m.hp {
-                                    m.hp = 0;
-                                    m.target_session_id = Some(attacker_session_id);
-                                    (old_hp, 0, true)
-                                } else {
-                                    m.hp -= final_damage;
-                                    m.target_session_id = Some(attacker_session_id);
-                                    (final_damage, m.hp, false)
-                                }
-                            } else {
-                                continue;
-                            }
-                        } else {
-                            continue;
-                        }
-                    };
-
-                    if damage_done > 0 {
-                        let max_hp = monster_info.stats.get(Stat::HP).max(1);
-                        let health_percent = if max_hp > 0 {
-                            ((new_hp as i64 * 100) / max_hp as i64).clamp(0, 100) as u8
-                        } else {
-                            100
-                        };
-
-                        events.push(WorldEvent::MonsterHitPlayer {
-                            attacker_monster_id: 0, // Not a monster attack
-                            session_id: attacker_session_id,
-                            map_index,
-                            x: location_x,
-                            y: location_y,
-                            direction,
-                            damage: damage_done,
-                            damage_type: crate::world::types::DamageType::Physical as u8,
-                            health_percent,
-                            show_struck: true,
-                        });
-
-                        if dead {
-                            if let Some(monsters) = self.monsters.get_mut(&map_index) {
-                                if let Some(m) = monsters.iter_mut().find(|m| m.id == monster_id) {
-                                    m.hp = 0;
-                                }
-                            }
-                        }
-                        
-                        train = true;
-                    }
-                }
-            }
-        }
-
-        // C#: if (train) LevelMagic(magic);
-        if train {
-            self.level_up_magic_for_player(attacker_session_id, Spell::SlashingBurst as u8, events);
-        }
+    fn apply_turn_undead_kill(&mut self, sid: SessionId, map: i32, id: u64, events: &mut Vec<WorldEvent>) {
+        if !self.players.get(&sid).is_some_and(|p|p.map_index==map && !p.dead)
+            || !self.can_attack_monster(sid,map,id) {return;}
+        let Some(m)=self.monsters.get(&map).and_then(|list|list.iter().find(|m|m.id==id && m.hp>0)) else{return};
+        if !self.provider.get_monster_info(m.monster_index).is_some_and(|info|info.undead){return;}
+        let spell=Spell::TurnUndead as u8;
+        // 圣言术成功时复用普通死亡流程，扣除占位、刷新、掉落、任务、经验各只结算一次。
+        self.apply_pending_magic_hit(PendingMagicHit{due_time_ms:self.time_ms,
+            attacker_session_id:sid,map_index:map,target_monster_id:id,
+            monster_index:m.monster_index,spell_id:spell,damage:m.hp,damage_type:0},events);
+        self.level_up_magic_for_player(sid,spell,events);
     }
 
-    fn apply_magic_booster_buff(&mut self, session_id: SessionId, bonus: i32, events: &mut Vec<WorldEvent>) {
-        // C#: Map.cs ProcessDelayedAction - MagicBooster
-        // var stats = new Stats {
-        //     [Stat.MinMC] = (int)data[1],
-        //     [Stat.MaxMC] = (int)data[1],
-        //     [Stat.ManaPenaltyPercent] = 6 + magic.Level
-        // };
-        // AddBuff(BuffType.MagicBooster, this, Settings.Second * 60, stats, true);
-        
-        let (magic_level, duration_ms) = {
-            let player = match self.players.get_mut(&session_id) {
-                Some(p) => p,
-                None => return,
-            };
-
-            let magic = match player.magics.iter().find(|m| m.spell == Spell::MagicBooster as u8) {
-                Some(m) => m,
-                None => return,
-            };
-
-            let level = magic.level;
-            // C#: Settings.Second * 60 (60 seconds duration)
-            let duration_ms: i64 = 60_000;
-
-            (level, duration_ms)
-        };
-
-        // C#: [Stat.MinMC] = (int)data[1], [Stat.MaxMC] = (int)data[1]
-        // C#: [Stat.ManaPenaltyPercent] = 6 + magic.Level
-        let mut stats = crate::stats::Stats::default();
-        stats.set(crate::stats::Stat::MinMC, bonus);
-        stats.set(crate::stats::Stat::MaxMC, bonus);
-        stats.set(crate::stats::Stat::ManaPenaltyPercent, 6 + magic_level as i32);
-
-        self.add_player_buff(
-            session_id,
-            crate::world::types::BuffType::MagicBooster,
-            duration_ms,
-            stats,
-            Vec::new(),
-            events,
-        );
-
-        // C#: LevelMagic(magic);
-        self.level_up_magic_for_player(session_id, Spell::MagicBooster as u8, events);
-    }
-
-    fn apply_turn_undead_kill(&mut self, session_id: SessionId, map_index: i32, monster_id: u64, events: &mut Vec<WorldEvent>) {
-        // C#: Map.cs ProcessDelayedAction - TurnUndead
-        // monster.LastHitter = this;
-        // monster.LastHitTime = Envir.Time + 5000;
-        // monster.EXPOwner = this;
-        // monster.EXPOwnerTime = Envir.Time + 5000;
-        // monster.Die();
-        // LevelMagic(magic);
-        
-        let (monster_index, monster_x, monster_y) = {
-            if let Some(monsters) = self.monsters.get(&map_index) {
-                if let Some(m) = monsters.iter().find(|m| m.id == monster_id && m.hp > 0) {
-                    (m.monster_index, m.x, m.y)
-                } else {
-                    return; // Monster already dead or not found
-                }
-            } else {
-                return;
-            }
-        };
-
-        // Kill the monster
-        if let Some(monsters) = self.monsters.get_mut(&map_index) {
-            if let Some(m) = monsters.iter_mut().find(|m| m.id == monster_id) {
-                m.hp = 0;
-                m.dead = true;
-                m.dead_until_ms = self.time_ms.saturating_add(300_000); // 5 minutes corpse time
-                m.target_session_id = Some(session_id); // Set target for exp ownership
-            }
-        }
-
-        // Get monster info for experience
-        let monster_info = match self.provider.get_monster_info(monster_index) {
-            Some(info) => info,
-            None => {
-                self.level_up_magic_for_player(session_id, Spell::TurnUndead as u8, events);
-                return;
-            }
-        };
-
-        // Give experience using the same logic as normal monster death
-        let exp = monster_info.experience;
-        if exp > 0 {
-            // Send experience event (will be handled by connection layer)
-            events.push(WorldEvent::GainExperience {
-                session_id,
-                amount: exp as u32,
-            });
-        }
-        
-        // C#: LevelMagic(magic);
-        self.level_up_magic_for_player(session_id, Spell::TurnUndead as u8, events);
-
-        // Send death event (same format as normal monster death)
-        events.push(WorldEvent::MonsterDied {
-            object_id: monster_id,
-            map_index,
-            x: monster_x,
-            y: monster_y,
-            direction: 0, // Not used for TurnUndead
-        });
-    }
-
-    fn apply_vampirism_hit(&mut self, session_id: SessionId, map_index: i32, monster_id: u64, events: &mut Vec<WorldEvent>) {
-        // C#: Map.cs ProcessDelayedAction - Vampirism
-        // value = target.Attacked(this, value, DefenceType.MAC, false);
-        // if (value == 0) return;
-        // LevelMagic(magic);
-        // if (VampAmount == 0) VampTime = Envir.Time + 1000;
-        // VampAmount += (ushort)(value * (magic.Level + 1) * 0.25F);
-        
-        use crate::world::magic::magic_damage;
-        use rand::Rng;
-
-        let (magic_level, attacker_stats) = {
-            let player = match self.players.get(&session_id) {
-                Some(p) => p,
-                None => return,
-            };
-
-            let magic = match player.magics.iter().find(|m| m.spell == Spell::Vampirism as u8) {
-                Some(m) => m,
-                None => return,
-            };
-
-            (magic.level, player.stats.total.clone())
-        };
-
-        // Calculate damage
-        let magic_info = match self.provider.get_magic_info(Spell::Vampirism as u8) {
-            Some(info) => info,
-            None => {
-                self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                return;
-            }
-        };
-
-        let min_mc = attacker_stats.get(crate::stats::Stat::MinMC).max(0);
-        let max_mc = attacker_stats.get(crate::stats::Stat::MaxMC).max(min_mc);
-        let mut rng = rand::thread_rng();
-        let attack_power = if max_mc > min_mc {
-            rng.gen_range(min_mc..=max_mc)
-        } else {
-            min_mc
-        };
-
-        let damage = magic_damage(&magic_info, magic_level, attack_power, &mut rng);
-
-        // Apply damage to monster using the standard magic damage calculation
-        let damage_taken = {
-            if let Some(monsters) = self.monsters.get(&map_index) {
-                if let Some(m) = monsters.iter().find(|m| m.id == monster_id && m.hp > 0) {
-                    let monster_info = match self.provider.get_monster_info(m.monster_index) {
-                        Some(info) => info,
-                        None => {
-                            self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                            return;
-                        }
-                    };
-
-                    let mut defender_stats = monster_info.stats.clone();
-                    defender_stats.add(&m.buff_stats);
-
-                    // Calculate magic damage using the standard function
-                    let damage_base = crate::world::skills::compute_pure_magic_attack_damage(
-                        &self.provider,
-                        &attacker_stats,
-                        Spell::Vampirism as u8,
-                        magic_level,
-                    );
-
-                    if damage_base <= 0 {
-                        self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                        return;
-                    }
-
-                    let final_damage = damage.min(damage_base);
-
-                    // Apply damage
-                    if let Some(monsters) = self.monsters.get_mut(&map_index) {
-                        if let Some(m) = monsters.iter_mut().find(|m| m.id == monster_id) {
-                            if final_damage >= m.hp {
-                                m.hp = 0;
-                                m.dead = true;
-                                m.dead_until_ms = self.time_ms.saturating_add(300_000);
-                                m.hp
-                            } else {
-                                m.hp -= final_damage;
-                                final_damage
-                            }
-                        } else {
-                            self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                            return;
-                        }
-                    } else {
-                        self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                        return;
-                    }
-                } else {
-                    self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                    return;
-                }
-            } else {
-                self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                return;
-            }
-        };
-
-        if damage_taken > 0 {
-            // Accumulate vamp amount
-            if let Some(player) = self.players.get_mut(&session_id) {
-                if player.vamp_amount == 0 {
-                    player.vamp_time_ms = self.time_ms.saturating_add(1000);
-                }
-                let vamp_gain = ((damage_taken as f32) * (magic_level as f32 + 1.0) * 0.25) as u16;
-                player.vamp_amount = player.vamp_amount.saturating_add(vamp_gain);
-            }
-
-            // Send hit event
-            if let Some(monsters) = self.monsters.get(&map_index) {
-                if let Some(m) = monsters.iter().find(|m| m.id == monster_id) {
-                    let monster_info = match self.provider.get_monster_info(m.monster_index) {
-                        Some(info) => info,
-                        None => {
-                            self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-                            return;
-                        }
-                    };
-
-                    let max_hp = monster_info.stats.get(crate::stats::Stat::HP).max(1);
-                    let new_hp = m.hp;
-                    let health_percent = if max_hp > 0 {
-                        ((new_hp as i64 * 100) / max_hp as i64).clamp(0, 100) as u8
-                    } else {
-                        100
-                    };
-
-                    events.push(WorldEvent::MonsterHitPlayer {
-                        attacker_monster_id: 0,
-                        session_id,
-                        map_index,
-                        x: m.x,
-                        y: m.y,
-                        direction: 0,
-                        damage: damage_taken,
-                        damage_type: crate::world::types::DamageType::Magical as u8,
-                        health_percent,
-                        show_struck: true,
-                    });
-                }
-            }
-        }
-
-        // C#: LevelMagic(magic);
-        self.level_up_magic_for_player(session_id, Spell::Vampirism as u8, events);
-    }
-
-    fn apply_ice_thrust_aoe(
-        &mut self,
-        session_id: SessionId,
-        map_index: i32,
-        near_damage: i32,
-        packed_location: u64,
-        direction: u8,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        // C#: Map.cs ProcessDelayedAction - IceThrust
-        // Creates 3 columns x 3 rows damage area
-        // Each column starts 1 tile away in left/center/right directions, then extends 3 tiles forward
-        // Near damage (j <= 1) vs far damage (j > 1), with chance to apply Slow and Frozen poison
-        
-        use crate::world::types::PoisonType;
-        use rand::Rng;
-
-        let (caster_level, magic_level) = {
-            let player = match self.players.get(&session_id) {
-                Some(p) => p,
-                None => return,
-            };
-
-            let magic = match player.magics.iter().find(|m| m.spell == Spell::IceThrust as u8) {
-                Some(m) => m,
-                None => return,
-            };
-
-            (player.level, magic.level)
-        };
-
-        let caster_x = (packed_location & 0xFFFF_FFFF) as u32 as i32;
-        let caster_y = (packed_location >> 32) as u32 as i32;
-
-        let map = match self.get_or_load_map(map_index) {
-            Some(m) => m,
-            None => return,
-        };
-
-        // C#: Calculate previous and next directions
-        let (dx, dy) = match direction {
-            0 => (0, -1),
-            1 => (1, -1),
-            2 => (1, 0),
-            3 => (1, 1),
-            4 => (0, 1),
-            5 => (-1, 1),
-            6 => (-1, 0),
-            7 => (-1, -1),
-            _ => (0, 0),
-        };
-
-        let (prev_dx, prev_dy) = match direction {
-            0 => (-1, -1),  // Up -> Up-Left
-            1 => (0, -1),   // Up-Right -> Up
-            2 => (1, -1),   // Right -> Up-Right
-            3 => (1, 0),    // Down-Right -> Right
-            4 => (1, 1),    // Down -> Down-Right
-            5 => (0, 1),    // Down-Left -> Down
-            6 => (-1, 1),   // Left -> Down-Left
-            7 => (-1, 0),   // Up-Left -> Left
-            _ => (0, 0),
-        };
-
-        let (next_dx, next_dy) = match direction {
-            0 => (1, -1),   // Up -> Up-Right
-            1 => (1, 0),    // Up-Right -> Right
-            2 => (1, 1),    // Right -> Down-Right
-            3 => (0, 1),    // Down-Right -> Down
-            4 => (-1, 1),   // Down -> Down-Left
-            5 => (-1, 0),   // Down-Left -> Left
-            6 => (-1, -1),  // Left -> Up-Left
-            7 => (0, -1),   // Up-Left -> Up
-            _ => (0, 0),
-        };
-
-        // C#: Point[] loc = new Point[col]; //0 = left 1 = center 2 = right
-        let col_locations = [
-            (caster_x + prev_dx, caster_y + prev_dy),  // Left column
-            (caster_x + dx, caster_y + dy),            // Center column
-            (caster_x + next_dx, caster_y + next_dy), // Right column
-        ];
-
-        let mut trained = false;
-        let mut rng = rand::thread_rng();
-        let far_damage = near_damage.saturating_mul(6) / 10;
-
-        // C#: for (int i = 0; i < col; i++) - 3 columns
-        for (col_idx, &(start_x, start_y)) in col_locations.iter().enumerate() {
-            // C#: for (int j = 0; j < row; j++) - 3 rows forward
-            for row_idx in 0..3 {
-                let hit_x = start_x + dx * row_idx;
-                let hit_y = start_y + dy * row_idx;
-
-                if hit_x < 0 || hit_y < 0 || hit_x >= map.width as i32 || hit_y >= map.height as i32 {
-                    continue;
-                }
-
-                // C#: j <= 1 ? nearDamage : farDamage
-                let damage = if row_idx <= 1 { near_damage } else { far_damage };
-
-                // Collect targets at this location
-                let mut player_targets: Vec<SessionId> = Vec::new();
-                let mut monster_targets: Vec<(u64, i32, u16)> = Vec::new(); // (id, monster_index, level)
-
-                // Check players
-                for (target_sid, target_player) in self.players.iter() {
-                    if target_sid == &session_id {
-                        continue;
-                    }
-                    if target_player.map_index != map_index || target_player.x != hit_x || target_player.y != hit_y {
-                        continue;
-                    }
-                    if target_player.dead || target_player.hp <= 0 {
-                        continue;
-                    }
-                    if !self.can_attack_player(session_id, *target_sid) {
-                        continue;
-                    }
-                    player_targets.push(*target_sid);
-                }
-
-                // Check monsters
-                if let Some(monsters) = self.monsters.get(&map_index) {
-                    for monster in monsters.iter() {
-                        if monster.hp <= 0 || monster.x != hit_x || monster.y != hit_y {
-                            continue;
-                        }
-                        if !self.can_attack_monster(session_id, map_index, monster.id) {
-                            continue;
-                        }
-                        let monster_info = match self.provider.get_monster_info(monster.monster_index) {
-                            Some(info) => info,
-                            None => continue,
-                        };
-                        monster_targets.push((monster.id, monster.monster_index, monster_info.level));
-                    }
-                }
-
-                // Process player targets
-                for target_sid in player_targets {
-                    let target_level = self.players.get(&target_sid).map(|p| p.level).unwrap_or(0);
-
-                    let old_hp = self.players.get(&target_sid).map(|p| p.hp).unwrap_or(0);
-                    self.apply_player_hit_from_player(
-                        session_id,
-                        target_sid,
-                        map_index,
-                        damage,
-                        crate::world::types::DamageType::Magical as u8,
-                        Some(hit_x),
-                        Some(hit_y),
-                        Some(direction),
-                        true,
-                        events,
-                    );
-                    let new_hp = self.players.get(&target_sid).map(|p| p.hp).unwrap_or(0);
-                    let damage_taken = (old_hp - new_hp).max(0);
-
-                    if damage_taken > 0 {
-                        trained = true;
-
-                        let level_diff = caster_level as i32 + 2 - target_level as i32;
-                        if level_diff >= 0 {
-                            if rng.gen_range(0..100) <= magic_level as i32 {
-                                let duration = 4;
-                                self.apply_poison_to_player_from_monster(
-                                    0,
-                                    map_index,
-                                    target_sid,
-                                    PoisonType::Slow,
-                                    0,
-                                    duration as i64,
-                                    1000,
-                                    false,
-                                    false,
-                                );
-                                if let Some(target) = self.players.get_mut(&target_sid) {
-                                    target.operate_time_ms = 0;
-                                }
-                            }
-                        }
-
-                        if level_diff >= 0 {
-                            if rng.gen_range(0..100) <= magic_level as i32 {
-                                let freezing = self
-                                    .players
-                                    .get(&session_id)
-                                    .map(|p| p.stats.total.get(crate::stats::Stat::Freezing).max(0))
-                                    .unwrap_or(0);
-                                let duration = 2 + rng.gen_range(0..freezing.max(1) as usize);
-                                self.apply_poison_to_player_from_monster(
-                                    0,
-                                    map_index,
-                                    target_sid,
-                                    PoisonType::Frozen,
-                                    0,
-                                    duration as i64,
-                                    1000,
-                                    false,
-                                    false,
-                                );
-                                if let Some(target) = self.players.get_mut(&target_sid) {
-                                    target.operate_time_ms = 0;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Process monster targets
-                for (monster_id, monster_index, monster_level) in monster_targets {
-                    // Apply damage
-                    let damage_taken = {
-                        if let Some(monsters) = self.monsters.get(&map_index) {
-                            if let Some(m) = monsters.iter().find(|m| m.id == monster_id && m.hp > 0) {
-                                let monster_info = match self.provider.get_monster_info(m.monster_index) {
-                                    Some(info) => info,
-                                    None => continue,
-                                };
-
-                                let mut defender_stats = monster_info.stats.clone();
-                                defender_stats.add(&m.buff_stats);
-
-                                // Calculate magic damage
-                                let attacker_stats = {
-                                    self.players.get(&session_id).map(|p| p.stats.total.clone()).unwrap_or_default()
-                                };
-
-                                let damage_base = crate::world::skills::compute_pure_magic_attack_damage(
-                                    &self.provider,
-                                    &attacker_stats,
-                                    Spell::IceThrust as u8,
-                                    magic_level,
-                                );
-
-                                if damage_base <= 0 {
-                                    continue;
-                                }
-
-                                let final_damage = damage.min(damage_base);
-
-                                // Apply damage
-                                if let Some(monsters) = self.monsters.get_mut(&map_index) {
-                                    if let Some(m) = monsters.iter_mut().find(|m| m.id == monster_id) {
-                                        if final_damage >= m.hp {
-                                            m.hp = 0;
-                                            m.dead = true;
-                                            m.dead_until_ms = self.time_ms.saturating_add(300_000);
-                                            m.hp
-                                        } else {
-                                            m.hp -= final_damage;
-                                            final_damage
-                                        }
-                                    } else {
-                                        continue;
-                                    }
-                                } else {
-                                    continue;
-                                }
-                            } else {
-                                continue;
-                            }
-                        } else {
-                            continue;
-                        }
-                    };
-
-                    if damage_taken > 0 {
-                        trained = true;
-
-                        // C#: if (player.Level + (target.Race == ObjectType.Player ? 2 : 10) >= target.Level && Envir.Random.Next(target.Race == ObjectType.Player ? 100 : 20) <= magic.Level)
-                        // Apply Slow poison
-                        let level_diff = caster_level as i32 + 10 - monster_level as i32;
-                        if level_diff >= 0 {
-                            if rng.gen_range(0..20) <= magic_level as i32 {
-                                let duration = 5 + rng.gen_range(0..5); // C#: 5 + Envir.Random.Next(5)
-                                self.apply_poison_to_monster_from_player(
-                                    session_id,
-                                    map_index,
-                                    monster_id,
-                                    PoisonType::Slow,
-                                    0, // value (Slow poison doesn't deal damage)
-                                    duration as i64,
-                                    1000, // tick_speed_ms
-                                );
-                                
-                                // C#: target.OperateTime = 0;
-                                // Note: MonsterInstance doesn't have operate_time_ms field, so we skip this
-                            }
-                        }
-
-                        // C#: if (player.Level + (target.Race == ObjectType.Player ? 2 : 10) >= target.Level && Envir.Random.Next(target.Race == ObjectType.Player ? 100 : 40) <= magic.Level)
-                        // Apply Frozen poison
-                        if level_diff >= 0 {
-                            if rng.gen_range(0..40) <= magic_level as i32 {
-                                let freezing = {
-                                    self.players.get(&session_id).map(|p| p.stats.total.get(crate::stats::Stat::Freezing).max(0)).unwrap_or(0)
-                                };
-                                let duration = 5 + rng.gen_range(0..freezing.max(1) as usize); // C#: 5 + Envir.Random.Next(player.Stats[Stat.Freezing])
-                                self.apply_poison_to_monster_from_player(
-                                    session_id,
-                                    map_index,
-                                    monster_id,
-                                    PoisonType::Frozen,
-                                    0, // value (Frozen poison doesn't deal damage)
-                                    duration as i64,
-                                    1000, // tick_speed_ms
-                                );
-                                
-                                // C#: target.OperateTime = 0;
-                                // Note: MonsterInstance doesn't have operate_time_ms field, so we skip this
-                            }
-                        }
-
-                        // Send hit event
-                        if let Some(monsters) = self.monsters.get(&map_index) {
-                            if let Some(m) = monsters.iter().find(|m| m.id == monster_id) {
-                                let monster_info = match self.provider.get_monster_info(m.monster_index) {
-                                    Some(info) => info,
-                                    None => continue,
-                                };
-
-                                let max_hp = monster_info.stats.get(crate::stats::Stat::HP).max(1);
-                                let new_hp = m.hp;
-                                let health_percent = if max_hp > 0 {
-                                    ((new_hp as i64 * 100) / max_hp as i64).clamp(0, 100) as u8
-                                } else {
-                                    100
-                                };
-
-                                events.push(WorldEvent::MonsterHitPlayer {
-                                    attacker_monster_id: 0,
-                                    session_id,
-                                    map_index,
-                                    x: m.x,
-                                    y: m.y,
-                                    direction: 0,
-                                    damage: damage_taken,
-                                    damage_type: crate::world::types::DamageType::Magical as u8,
-                                    health_percent,
-                                    show_struck: true,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // C#: if (train) LevelMagic(magic);
-        if trained {
-            self.level_up_magic_for_player(session_id, Spell::IceThrust as u8, events);
-        }
-    }
 }
-
-

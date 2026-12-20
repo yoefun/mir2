@@ -3,8 +3,8 @@
 //! 提供文本输入、过滤、光标、选择等功能。
 
 use bevy::prelude::*;
-use bevy::input::keyboard::{KeyCode, KeyboardInput};
-use bevy::input::keyboard::ReceivedCharacter;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::window::Ime;
 use crate::input::focus::{Focusable, FocusState};
 
 /// 文本输入框组件
@@ -40,115 +40,119 @@ impl Default for TextInput {
     }
 }
 
-/// 文本输入框更新系统
-pub fn update_text_input(
-    mut query: Query<(Entity, &mut TextInput, &mut Text), With<Focusable>>,
-    focus_state: Res<FocusState>,
-    mut keyboard_input: EventReader<KeyboardInput>,
-    mut char_input: EventReader<ReceivedCharacter>,
-    time: Res<Time>,
-) {
-    // 只处理当前聚焦的输入框
-    let Some(focused) = focus_state.focused else {
-        return;
-    };
-    
-    let Ok((entity, mut text_input, mut text)) = query.get_mut(focused) else {
-        return;
-    };
-    
-    if text_input.read_only {
-        return;
-    }
-    
-    // 更新光标闪烁
-    text_input.caret_timer.tick(time.delta());
-    if text_input.caret_timer.just_finished() {
-        text_input.show_caret = !text_input.show_caret;
-    }
-    
-    // 处理键盘输入（按键）
-    for event in keyboard_input.read() {
-        if !event.state.is_pressed() {
-            continue;
-        }
-        
+impl TextInput {
+    pub fn handle_key(&mut self,event:&KeyboardInput) {
         match event.key_code {
-            Some(KeyCode::Backspace) => {
-                if text_input.cursor_position > 0 {
-                    let mut chars: Vec<char> = text_input.text.chars().collect();
-                    chars.remove(text_input.cursor_position - 1);
-                    text_input.text = chars.into_iter().collect();
-                    text_input.cursor_position -= 1;
-                }
+            KeyCode::Backspace if self.cursor_position > 0 => {
+                self.cursor_position -= 1;
+                self.delete();
             }
-            Some(KeyCode::Delete) => {
-                if text_input.cursor_position < text_input.text.chars().count() {
-                    let mut chars: Vec<char> = text_input.text.chars().collect();
-                    chars.remove(text_input.cursor_position);
-                    text_input.text = chars.into_iter().collect();
-                }
-            }
-            Some(KeyCode::ArrowLeft) => {
-                if text_input.cursor_position > 0 {
-                    text_input.cursor_position -= 1;
-                }
-            }
-            Some(KeyCode::ArrowRight) => {
-                if text_input.cursor_position < text_input.text.chars().count() {
-                    text_input.cursor_position += 1;
-                }
-            }
-            Some(KeyCode::Home) => {
-                text_input.cursor_position = 0;
-            }
-            Some(KeyCode::End) => {
-                text_input.cursor_position = text_input.text.chars().count();
-            }
-            _ => {}
+            KeyCode::Delete => self.delete(),
+            KeyCode::ArrowLeft => self.cursor_position = self.cursor_position.saturating_sub(1),
+            KeyCode::ArrowRight => self.cursor_position =
+                (self.cursor_position + 1).min(self.text.chars().count()),
+            KeyCode::Home => self.cursor_position = 0,
+            KeyCode::End => self.cursor_position = self.text.chars().count(),
+            KeyCode::Space => self.insert(" "),
+            _ => if let Key::Character(value) = &event.logical_key { self.insert(value) },
         }
-        
-        // 更新文本显示
-        update_text_display(&mut text, &text_input);
     }
-    
-    // 处理字符输入
-    for event in char_input.read() {
-        let char = event.char;
-        
-        // 检查长度限制
-        if let Some(max_len) = text_input.max_length {
-            if text_input.text.chars().count() >= max_len {
-                continue;
-            }
+
+    pub fn display(&self,mask:bool,caret:bool)->String {
+        let mut value=if mask {"*".repeat(self.text.chars().count())}else{self.text.clone()};
+        if caret {
+            let at=if mask {self.cursor_position.min(value.len())} else {self.byte_position()};
+            value.insert(at,'|');
         }
-        
-        // 过滤字符（只允许字母和数字）
-        if char.is_ascii_alphanumeric() {
-            let mut chars: Vec<char> = text_input.text.chars().collect();
-            chars.insert(text_input.cursor_position, char);
-            text_input.text = chars.into_iter().collect();
-            text_input.cursor_position += 1;
-            
-            // 更新文本显示
-            update_text_display(&mut text, &text_input);
+        value
+    }
+
+    pub fn replace(&mut self,value:&str) {
+        self.text.clear();
+        self.cursor_position=0;
+        self.insert(value);
+    }
+
+    pub fn insert(&mut self, value: &str) {
+        let len = self.text.chars().count();
+        let available = self.max_length.unwrap_or(usize::MAX).saturating_sub(len);
+        let chunk: String = value.chars().filter(|c| !c.is_control()).take(available).collect();
+        self.cursor_position = self.cursor_position.min(len);
+        let at = self.byte_position();
+        self.text.insert_str(at, &chunk);
+        self.cursor_position += chunk.chars().count();
+    }
+
+    fn byte_position(&self) -> usize {
+        self.text.char_indices().nth(self.cursor_position).map_or(self.text.len(), |(i, _)| i)
+    }
+
+    fn delete(&mut self) {
+        let at = self.byte_position();
+        if at < self.text.len() {
+            self.text.remove(at);
         }
     }
 }
 
-/// 更新文本显示（包含光标）
-fn update_text_display(text: &mut Text, text_input: &TextInput) {
-    let mut display_text = text_input.text.clone();
-    
-    // 插入光标
-    if text_input.show_caret {
-        let cursor_pos = text_input.cursor_position.min(display_text.chars().count());
-        let mut chars: Vec<char> = display_text.chars().collect();
-        chars.insert(cursor_pos, '|');
-        display_text = chars.into_iter().collect();
+/// Bevy 0.14 使用逻辑键和输入法提交事件。光标按字符移动，编辑按 UTF-8 字节定位。
+pub fn update_text_input(
+    mut inputs: Query<(&mut TextInput, &Children), With<Focusable>>,
+    mut labels: Query<&mut Text>,
+    focus: Res<FocusState>,
+    mut keys: EventReader<KeyboardInput>,
+    mut ime: EventReader<Ime>,
+    time: Res<Time>,
+) {
+    let Some((mut input, children)) = focus.focused.and_then(|id| inputs.get_mut(id).ok()) else {
+        keys.clear();
+        ime.clear();
+        return;
+    };
+    if input.read_only {
+        keys.clear();
+        ime.clear();
+        return;
     }
-    
-    text.sections[0].value = display_text;
+    input.caret_timer.tick(time.delta());
+    let mut dirty = input.caret_timer.just_finished() || focus.is_changed();
+    if input.caret_timer.just_finished() {
+        input.show_caret = !input.show_caret;
+    }
+    for event in keys.read().filter(|key| key.state.is_pressed()) {
+        input.handle_key(event);
+        dirty = true;
+    }
+    for event in ime.read() {
+        if let Ime::Commit { value, .. } = event {
+            input.insert(value);
+            dirty = true;
+        }
+    }
+    if dirty {
+        for child in children.iter() {
+            if let Ok(mut text) = labels.get_mut(*child) {
+                text.sections[0].value = input.display(false,input.show_caret);
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chinese_commit_respects_length_and_character_boundaries() {
+        let mut input = TextInput { max_length: Some(4), ..default() };
+        input.insert("沙城");
+        input.cursor_position = 1;
+        input.insert("巴克\n城");
+        assert_eq!(input.text, "沙巴克城");
+        input.delete();
+        assert_eq!(input.text, "沙巴克");
+    }
 }
 
 /// 创建文本输入框实体

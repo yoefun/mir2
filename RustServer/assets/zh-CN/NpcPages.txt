@@ -1,0 +1,78 @@
+bichonprovince/bordervillage/craftlady|I am craft lady, specialized in the creation of new items.
+@MAIN|村里人手不够，正缺些制药和缝补的材料。|若有事相托，我会记在你的任务日志里。
+
+bichonprovince/bichonwall/board|News:
+@ASK|流浪商人每天都会经过比奇城。|在书店附近见到他，可把多余的物品卖给他。|<返回/@Main>
+
+bichonprovince/bichonwall/examiner|I am the Examiner for Bichon.
+@MAIN-1|我是比奇的考官，正派人查访边界村外的洞窟。|若你愿意帮忙，先去打听调查队的下落。|<打听洞窟/@Ask>
+@ASK|古书中曾提及边界村外有一道通往地底的裂隙。|我们派去的调查队已经深入洞窟。|<返回/@Main>
+
+bichonprovince/bichonwall/solider|The empty lot across the bridge is the site
+@MAIN-1|过了桥就是比奇城。|进城请收好兵器，莫要扰了百姓。
+
+bichonprovince/bichonwall/administrator|This is the palace of Bichon wall.
+@MAIN-1|这里是比奇皇宫。行会首领可在此办理会务。|<如何建立行会/@BuildGuildExp> <行会战规则/@GuildWarExp> <申请攻城/@RequestCastleWar>
+@BUILDGUILDEXP|建立行会需要一枚沃玛号角和一百万金币。|沃玛教主藏身于沃玛寺庙深处。|<返回/@Main>
+@GUILDWAREXP|行会战由会长发起。|交战期间，在安全区外击败敌对行会成员不增加红名值。|<返回/@Main>
+@REQUESTCASTLEWAR|申请攻打沙巴克需要祖玛头像和一百万金币。|<返回/@Main>
+
+bichonprovince/bichonwall/craftslady|I am craft lady, specialized in the creation of new items.
+@MAIN|村里人手不够，正缺些制药和缝补的材料。|若有事相托，我会记在你的任务日志里。
+
+bichonprovince/bichonwall/far|HAHA... Mogu sent you...
+@MAIN|玛法大陆的勇士，欢迎来到比奇皇宫。|关于行会和沙巴克的事，请向宫内的管理员打听。
+
+bichonprovince/bichonwall/luke|HALT! You may not pass.
+@MAIN|宫门重地，请止步。|我奉命在此守卫皇宫。
+
+woomyonwoods/taoistvillage/perry|You seem to be interested in an old tale.
+@MAIN|你好像很想听听往事。|这片森林的深处，流传着许多古老的传说。
+
+woomyonwoods/taoistvillage/trainertao|If you want to know it quickly.
+@MAIN|你也听说了那把圣剑？别听学徒们胡说。|对修道之人来说，那只是一块铁。
+
+woomyonwoods/taoistvillage/bigtaoist|Welcome <$USERNAME>, What can i do for you?
+@MAIN|<$USERNAME>，欢迎来到道馆。|学问不在剑上，修行须从自身做起。
+
+serpentvalley/sdeadmine/skullpile|(Hmm?! There is a note left in the skeleton pile?)
+@MAIN|骸骨间压着一张纸条。|<阅读纸条/@Read>
+@READ|“徘徊于矿井中的亡魂，仍在寻找归途。”
+
+mongchonprovince/sabukwall/blacksmith1|Hey! Jude, don't make it bad... Well customer get here..
+@MAIN-1|来了！想把手中的武器磨得更锋利些吗？|当前武器　<$WEAPON>|<升级武器/@Refine> <取回武器/@RefineCollect> <检查武器/@RefineCheck>
+@REFINE|升级武器需准备黑铁矿、首饰和金币。|<返回/@Main>
+@REFINECOLLECT|取回先前交付的武器。|<返回/@Main>
+@REFINECHECK|武器升级并非每次都会成功。|<返回/@Main>
+
+prajnaisland/inspector1|I'm dispatched from the Bichon Wall,
+@MAIN-1|我是比奇派来的巡查官，负责镇守无底洞的封印。|洞里的妖魔日夜冲撞，封印眼看就要松动了。|<我愿守护封印/@Next>
+@NEXT|当真？你可知道那里有多危险！|请先做好准备，别白白搭上性命。|<返回/@Main>
+
+prajnaisland/inspector|Hello I'm the inspector dispatched from Bichon.
+@MAIN-1|我是比奇派来的巡查官。|若在岛上发现异状，请来告诉我。|<打听调查进展/@Ask1> <打听无底洞/@Ask2>
+@ASK1|近来岛上出现了许多来历不明的怪物。|听说岛上有个无底洞，我们正查访两者的关系。|<继续听/@Next1>
+@NEXT1|我们尚未查明无底洞的位置。|如果你有线索，务必尽快告知我。|<返回/@Main>
+@ASK2|许多村民在荒野里失踪，连脚印都没留下。|村民说是无底洞在作怪，谁也不敢独自出门。|<继续听/@Next2>
+@NEXT2|我知道的就这么多，村长或许更清楚。|<返回/@Main>
+
+prajnaisland/craftlady|I am craft lady, specialized in the creation of new items.
+@MAIN|村里人手不够，正缺些制药和缝补的材料。|若有事相托，我会记在你的任务日志里。
+
+prajnaisland/villagechief|You know. I'm already 90 years old and have lived here
+@MAIN-1|老夫今年九十，一辈子都住在苍月岛。|岛上的事，尽管问吧。|<岛上的传说/@Ask1> <岛上的妖魔/@Ask2> <无底洞/@Ask3> <走出村长家/@Tmove>
+@ASK1|传说千年前，一场关乎世人生死的恶战在此爆发。|妖魔从地底涌出，企图借这座岛攻入人间。|<继续听/@Next1>
+@NEXT1|勇士们苦战多日，终于击退群魔。|他们封住了那条通往地底的路。|<继续听/@Next2>
+@NEXT2|后来，勇士们在封印上建了一座迷宫般的神殿。|岁月流逝，神殿渐渐沉入地下，连遗迹也找不到了。|<继续听/@Next3>
+@NEXT3|什么，你不信？哈哈，都说了是传说嘛！|<返回/@Main>
+@ASK2|最近出没的怪物，一定就是传说中的那些妖魔。|千年前它们败在勇士手下，如今又回来了。|<继续听/@Next4>
+@NEXT4|唉，想不到我这把年纪了，还要亲眼看着岛上遭难。|<返回/@Main>
+@ASK3|无底洞？很久没人提起这个名字了。|如今的年轻人都不清楚，但这可是件真事。|<继续听/@Next5>
+@NEXT5|岛上从前有个深坑，每当怪声从坑里传来，|附近的行人就会消失，再也没有回来。|所以人们叫它无底洞。|<继续听/@Next6>
+@NEXT6|不对，有个人活着回来了。他浑身是伤，|说下面另有天地，到处是凶狠的怪物。|过了几日，他就死了。|<继续听/@Next7>
+@NEXT7|村民们吓坏了，便请来巫师驱邪。|不知是法术灵验还是别的缘故，从此没人再失踪。|<继续听/@Next8>
+@NEXT8|一晃七十年，已没人记得深坑的位置。|可岛上的老人们一直担心它会再度出现。|<返回/@Main>
+
+mongchonprovince/sabukwall/conquest|CONQUESTOWNER 1
+@MAIN|这里是沙巴克皇宫。|<了解攻城战/@Rules>
+@RULES|行会首领可在比奇皇宫申请攻城。|攻城时请与同伴守住沙巴克皇宫。|<返回/@Main>

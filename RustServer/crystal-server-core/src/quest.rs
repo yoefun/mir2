@@ -1,5 +1,22 @@
 use std::collections::HashMap;
 use std::io;
+use serde::{Serialize,Deserialize};
+
+/// 只保存进度和实例。目标数量、职业限制、描述和奖励重连后仍从当前脚本读取。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestJournal {
+    pub completed: Vec<i32>,
+    pub active: Vec<SavedQuest>,
+    pub bag: Vec<Option<Vec<u8>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedQuest {
+    pub id: i32,
+    pub elapsed_ms: i64,
+    pub kills: Vec<(i32,i32)>,
+    pub flags: Vec<i32>,
+}
 
 use crystal_shared_proto::io::{write_bool, write_i32_le, write_string, write_u16_le, write_u32_le};
 use crystal_shared_proto::item_types::{ItemInfoData, UserItemData};
@@ -11,49 +28,26 @@ pub struct QuestId(pub i32);
 pub struct QuestType(pub u8);
 
 impl QuestType {
-    pub const STORY: QuestType = QuestType(0);
+    pub const GENERAL: QuestType = QuestType(0);
     pub const DAILY: QuestType = QuestType(1);
-    pub const WEEKLY: QuestType = QuestType(2);
-    pub const HIDDEN: QuestType = QuestType(3);
-    pub const ACCOUNT: QuestType = QuestType(4);
+    pub const REPEATABLE: QuestType = QuestType(2);
+    pub const STORY: QuestType = QuestType(3);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequiredClass(pub u8);
 
 impl RequiredClass {
-    pub const NONE: RequiredClass = RequiredClass(0);
-    pub const WARRIOR: RequiredClass = RequiredClass(4);
-    pub const WIZARD: RequiredClass = RequiredClass(1);
-    pub const TAOIST: RequiredClass = RequiredClass(2);
-    pub const ASSASSIN: RequiredClass = RequiredClass(3);
+    // Shared.Enums.RequiredClass 是位掩码，None 表示所有职业。
+    pub const WARRIOR: Self = Self(1);
+    pub const WIZARD: Self = Self(2);
+    pub const TAOIST: Self = Self(4);
+    pub const ASSASSIN: Self = Self(8);
+    pub const ARCHER: Self = Self(16);
+    pub const NONE: Self = Self(31);
 }
 
-#[derive(Clone, Debug)]
-pub struct QuestKillTask {
-    pub monster_index: i32,
-    pub count: i32,
-    pub message: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct QuestItemTask {
-    pub item_index: i32,
-    pub count: u16,
-    pub message: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct QuestFlagTask {
-    pub number: i32,
-    pub message: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct QuestItemReward {
-    pub item_index: i32,
-    pub count: u16,
-}
+pub use crate::quest_text::{QuestKillTask, QuestItemTask, QuestFlagTask, QuestItemReward};
 
 #[derive(Clone, Debug)]
 pub struct QuestInfo {
@@ -346,38 +340,16 @@ impl QuestProgress {
         item_infos: &[ItemInfoData],
         now_ms: i64,
     ) -> bool {
-        self.update_tasks(info, item_infos);
-
-        let mut can_complete = true;
-
-        for t in &self.kill_tasks {
-            if !t.is_complete() {
-                can_complete = false;
-            }
+        let complete = self.kill_tasks.iter().all(|t|t.is_complete())
+            && self.item_tasks.iter().all(|t|t.is_complete())
+            && self.flag_tasks.iter().all(|t|t.is_complete());
+        if complete {
+            self.end_time_ms.get_or_insert(now_ms);
+        } else {
+            self.end_time_ms=None;
         }
-
-        for t in &self.item_tasks {
-            if !t.is_complete() {
-                can_complete = false;
-            }
-        }
-
-        for t in &self.flag_tasks {
-            if !t.is_complete() {
-                can_complete = false;
-            }
-        }
-
-        if !can_complete {
-            return false;
-        }
-
-        if !self.completed() {
-            self.end_time_ms = Some(now_ms);
-        }
-
-        self.update_tasks(info, item_infos);
-        true
+        self.update_tasks(info,item_infos);
+        complete
     }
 
     pub fn process_kill(&mut self, monster_index: i32) {
@@ -445,109 +417,27 @@ impl QuestProgress {
         self.update_goto_task(info);
     }
 
-    fn update_kill_tasks(&mut self, info: &QuestInfo) {
-        if !info.kill_message.is_empty() && !self.kill_tasks.is_empty() {
-            let all_complete = self.kill_tasks.iter().all(|t| t.is_complete());
-            let suffix = if all_complete { " (Completed)" } else { "" };
-            let line = format!("{}{}", info.kill_message, suffix);
-            self.task_list.push(line);
-            return;
-        }
-
-        for (i, task) in self.kill_tasks.iter().enumerate() {
-            let completed_suffix = if task.is_complete() { " (Completed)" } else { "" };
-            let line = if let Some(def) = info.kill_tasks.get(i) {
-                if def.message.is_empty() {
-                    format!(
-                        "Kill {}: {}/{}{}",
-                        task.monster_index,
-                        task.count,
-                        task.required_count,
-                        completed_suffix,
-                    )
-                } else {
-                    format!("{}{}", def.message, completed_suffix)
-                }
-            } else {
-                format!(
-                    "Kill {}: {}/{}{}",
-                    task.monster_index,
-                    task.count,
-                    task.required_count,
-                    completed_suffix,
-                )
-            };
-            self.task_list.push(line);
+    fn update_kill_tasks(&mut self, info:&QuestInfo){
+        for (task,def) in self.kill_tasks.iter().zip(&info.kill_tasks){
+            let name=if def.message.is_empty(){"怪物"}else{&def.message};
+            self.task_list.push(format!("击败 {name}  {}/{}",task.count,task.required_count));
         }
     }
 
-    fn update_item_tasks(&mut self, info: &QuestInfo, item_infos: &[ItemInfoData]) {
-        if !info.item_message.is_empty() && !self.item_tasks.is_empty() {
-            let all_complete = self.item_tasks.iter().all(|t| t.is_complete());
-            let suffix = if all_complete { " (Completed)" } else { "" };
-            let line = format!("{}{}", info.item_message, suffix);
-            self.task_list.push(line);
-            return;
-        }
-
-        for (i, task) in self.item_tasks.iter().enumerate() {
-            let completed_suffix = if task.is_complete() { " (Completed)" } else { "" };
-            let line = if let Some(def) = info.item_tasks.get(i) {
-                if def.message.is_empty() {
-                    let name = item_infos
-                        .iter()
-                        .find(|it| it.index == def.item_index)
-                        .map(|it| it.friendly_name())
-                        .unwrap_or_else(|| format!("Item{}", def.item_index));
-
-                    format!(
-                        "Collect {}: {}/{}{}",
-                        name,
-                        task.count,
-                        i32::from(def.count),
-                        completed_suffix,
-                    )
-                } else {
-                    format!("{}{}", def.message, completed_suffix)
-                }
-            } else {
-                format!(
-                    "Collect Item{}: {}/{}{}",
-                    task.item_index,
-                    task.count,
-                    task.required_count,
-                    completed_suffix,
-                )
-            };
-            self.task_list.push(line);
+    fn update_item_tasks(&mut self, info:&QuestInfo,item_infos:&[ItemInfoData]){
+        use crystal_game_model::locale::{display,Kind};
+        for (task,def) in self.item_tasks.iter().zip(&info.item_tasks){
+            let name=item_infos.iter().find(|i|i.index==def.item_index)
+                .map(|i|display(Kind::Item,i.index,&i.name)).unwrap_or("任务物品");
+            self.task_list.push(format!("收集 {name}  {}/{}",task.count,task.required_count));
         }
     }
 
-    fn update_flag_tasks(&mut self, info: &QuestInfo) {
-        if !info.flag_message.is_empty() && !self.flag_tasks.is_empty() {
-            let all_complete = self.flag_tasks.iter().all(|t| t.is_complete());
-            let suffix = if all_complete { " (Completed)" } else { "" };
-            let line = format!("{}{}", info.flag_message, suffix);
-            self.task_list.push(line);
-            return;
-        }
-
-        for (i, task) in self.flag_tasks.iter().enumerate() {
-            let completed_suffix = if task.is_complete() { " (Completed)" } else { "" };
-            let line = if let Some(def) = info.flag_tasks.get(i) {
-                if def.message.is_empty() {
-                    format!(
-                        "Activate Flag {}{}",
-                        def.number,
-                        completed_suffix,
-                    )
-                } else {
-                    format!("{}{}", def.message, completed_suffix)
-                }
-            } else {
-                format!("Activate Flag {}{}", task.number, completed_suffix)
-            };
-            self.task_list.push(line);
+    fn update_flag_tasks(&mut self, info:&QuestInfo) {
+        for (task,def) in self.flag_tasks.iter().zip(&info.flag_tasks) {
+            let name=if def.message.is_empty(){"调查线索"}else{&def.message};
+            let state=if task.is_complete(){"已完成"}else{"未完成"};
+            self.task_list.push(format!("{name}  {state}"));
         }
     }
 

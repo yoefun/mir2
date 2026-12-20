@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::Path;
 
@@ -22,7 +24,7 @@ fn golden_npc_expand_00default() {
         .expect("missing fixture; generate it with Tools.GoldenFixtures (npc-expand)");
     let fixture: NpcExpandFixture = serde_json::from_str(&raw).expect("invalid fixture json");
 
-    let jev_root = std::env::var("JEV_ROOT").expect("set JEV_ROOT to your Jev directory");
+    let jev_root = support::jev_root();
     let envir_root = Path::new(&jev_root).join("Envir");
     let npc_path = envir_root.join("NPCs").join(&fixture.npc_file);
 

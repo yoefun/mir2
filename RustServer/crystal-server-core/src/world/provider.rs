@@ -17,7 +17,10 @@ pub struct WorldDatabase {
     pub map_infos: Vec<MapInfo>,
     pub item_infos: Vec<ItemInfoData>,
     pub monster_infos: Vec<MonsterInfo>,
+    pub drop_tables_loaded: bool,
     pub npc_infos: Vec<NpcInfo>,
+    // 所有连接和世界共享冷启动时编译好的脚本。
+    pub npc_books: std::collections::HashMap<i32, std::sync::Arc<super::npc_script::Book>>,
     pub magic_infos: Vec<MagicInfo>,
     pub buff_infos: Vec<BuffInfo>,
     pub recipe_infos: Vec<RecipeInfo>,

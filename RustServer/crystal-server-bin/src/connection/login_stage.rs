@@ -19,22 +19,6 @@ use crystal_shared_proto::select::{SelectInfo, SLoginSuccess};
 use super::{LoginConnection, Stage};
 
 impl LoginConnection {
-    fn is_valid_account_id(id: &str) -> bool {
-        let len = id.chars().count();
-        if len < 3 || len > 15 {
-            return false;
-        }
-        id.chars().all(|c| c.is_ascii_alphanumeric())
-    }
-
-    fn is_valid_password(pwd: &str) -> bool {
-        let len = pwd.chars().count();
-        if len < 5 || len > 15 {
-            return false;
-        }
-        pwd.chars().all(|c| c.is_ascii_alphanumeric())
-    }
-
     pub(crate) fn now_millis() -> i64 {
         match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(dur) => dur.as_millis() as i64,
@@ -100,12 +84,12 @@ impl LoginConnection {
         // 6 = invalid SecretAnswer
         // 7 = account already exists
         // 8 = success
-        if !Self::is_valid_account_id(&msg.account_id) {
+        if !crystal_game_model::classic::valid_account(&msg.account_id) {
             out.push(Self::encode_raw(SNewAccount { result: 1 }.encode()));
             return;
         }
 
-        if !Self::is_valid_password(&msg.password) {
+        if !crystal_game_model::classic::valid_password(&msg.password) {
             out.push(Self::encode_raw(SNewAccount { result: 2 }.encode()));
             return;
         }
@@ -152,8 +136,14 @@ impl LoginConnection {
             return;
         }
 
-        let _ = self.store.create_account(&msg.account_id, &msg.password);
-        out.push(Self::encode_raw(SNewAccount { result: 8 }.encode()));
+        let result = match self.store.create_account(&msg.account_id, &msg.password) {
+            Ok(()) => 8,
+            Err(error) => {
+                tracing::warn!(?error, "创建账号失败");
+                0
+            }
+        };
+        out.push(Self::encode_raw(SNewAccount { result }.encode()));
     }
 
     pub(crate) fn handle_client_version(
@@ -166,11 +156,11 @@ impl LoginConnection {
     }
 
     pub(crate) fn handle_login(&mut self, msg: CLogin, out: &mut Vec<Vec<u8>>) {
-        if !Self::is_valid_account_id(&msg.account_id) {
+        if !crystal_game_model::classic::valid_account(&msg.account_id) {
             out.push(Self::encode_raw(SLogin { result: 1 }.encode()));
             return;
         }
-        if !Self::is_valid_password(&msg.password) {
+        if !crystal_game_model::classic::valid_password(&msg.password) {
             out.push(Self::encode_raw(SLogin { result: 2 }.encode()));
             return;
         }
@@ -251,6 +241,7 @@ impl LoginConnection {
                     .list_characters(&msg.account_id)
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|c| crystal_game_model::classic::playable(c.class, c.gender))
                     .map(|c: CharacterSummary| SelectInfo {
                         index: c.index,
                         name: c.name,
@@ -312,17 +303,17 @@ impl LoginConnection {
         // 5 = current password incorrect
         // 6 = success
 
-        if !Self::is_valid_account_id(&msg.account_id) {
+        if !crystal_game_model::classic::valid_account(&msg.account_id) {
             out.push(Self::encode_raw(SChangePassword { result: 1 }.encode()));
             return;
         }
 
-        if !Self::is_valid_password(&msg.current_password) {
+        if !crystal_game_model::classic::valid_password(&msg.current_password) {
             out.push(Self::encode_raw(SChangePassword { result: 2 }.encode()));
             return;
         }
 
-        if !Self::is_valid_password(&msg.new_password) {
+        if !crystal_game_model::classic::valid_password(&msg.new_password) {
             out.push(Self::encode_raw(SChangePassword { result: 3 }.encode()));
             return;
         }

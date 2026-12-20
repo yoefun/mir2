@@ -1,7 +1,6 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use crystal_server_core::account::CharacterPosition;
 use crystal_server_net::ConnectionHandler;
 use crystal_shared_proto::guild::{
     CEditGuildMember,
@@ -134,7 +133,6 @@ use crystal_shared_proto::login::{
     SConnected,
 };
 use crystal_shared_proto::ranking::CGetRanking;
-use crystal_shared_proto::user::group::{SDeleteGroup, SDeleteMember};
 use crystal_shared_proto::packet::RawPacket;
 
 use super::{LoginConnection, Stage};
@@ -175,7 +173,12 @@ impl ConnectionHandler for LoginConnection {
             return out;
         };
 
+        // 1.76 在解码和任何状态变更前阻止越阶段操作和扩展包。
+        if self.closing || !self.stage.accepts(pid) {
+            return out;
+        }
         self.last_active = Instant::now();
+        self.check_trade(Some(pid),&mut out);
 
         match pid {
             ClientPacketId::NewAccount => {
@@ -242,17 +245,23 @@ impl ConnectionHandler for LoginConnection {
             }
             ClientPacketId::Turn => {
                 if let Ok(msg) = CTurn::decode(&packet.payload) {
-                    self.handle_turn(msg, &mut out);
+                    if msg.direction < 8 {
+                        self.handle_turn(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::Walk => {
                 if let Ok(msg) = CWalk::decode(&packet.payload) {
-                    self.handle_walk(msg, &mut out);
+                    if msg.direction < 8 {
+                        self.handle_walk(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::Run => {
                 if let Ok(msg) = CRun::decode(&packet.payload) {
-                    self.handle_run(msg, &mut out);
+                    if msg.direction < 8 {
+                        self.handle_run(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::Chat => {
@@ -456,7 +465,9 @@ impl ConnectionHandler for LoginConnection {
             }
             ClientPacketId::MagicKey => {
                 if let Ok(msg) = CMagicKey::decode(&packet.payload) {
-                    self.handle_magic_key(msg, &mut out);
+                    if self.owns_skill(msg.spell) && msg.key <= 8 {
+                        self.handle_magic_key(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::ChangeAMode => {
@@ -476,12 +487,16 @@ impl ConnectionHandler for LoginConnection {
             }
             ClientPacketId::Magic => {
                 if let Ok(msg) = CMagic::decode(&packet.payload) {
-                    self.handle_magic(msg, &mut out);
+                    if msg.direction < 8 && self.owns_skill(msg.spell) {
+                        self.handle_magic(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::Attack => {
                 if let Ok(msg) = CAttack::decode(&packet.payload) {
-                    self.handle_attack(msg, &mut out);
+                    if msg.direction < 8 && (msg.spell == 0 || self.owns_skill(msg.spell)) {
+                        self.handle_attack(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::RangeAttack => {
@@ -491,7 +506,10 @@ impl ConnectionHandler for LoginConnection {
             }
             ClientPacketId::SpellToggle => {
                 if let Ok(msg) = CSpellToggle::decode(&packet.payload) {
-                    self.handle_spell_toggle(msg, &mut out);
+                    // -1 是英雄开关，不能回送给玩家。
+                    if (0..=1).contains(&msg.can_use_state) && self.owns_skill(msg.spell) {
+                        self.handle_spell_toggle(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::FishingCast => {
@@ -701,7 +719,9 @@ impl ConnectionHandler for LoginConnection {
             }
             ClientPacketId::Inspect => {
                 if let Ok(msg) = CInspect::decode(&packet.payload) {
-                    self.handle_inspect(msg, &mut out);
+                    if !msg.hero && !msg.ranking {
+                        self.handle_inspect(msg, &mut out);
+                    }
                 }
             }
             ClientPacketId::Observe => {
@@ -1096,6 +1116,8 @@ impl ConnectionHandler for LoginConnection {
 
     fn poll_outbound(&mut self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
+        self.check_trade(None,&mut out);
+        self.flush_quest_updates(&mut out);
 
         if self.stage == Stage::InGame && self.current_map_index != 0 {
             // Mirror C# MirConnection retryList semantics: once the player's
@@ -1151,10 +1173,7 @@ impl ConnectionHandler for LoginConnection {
             self.update_visibility(&mut out);
         }
 
-        let mut outboxes = self.outboxes.lock().unwrap();
-        if let Some(mut queued) = outboxes.remove(&self.session_id) {
-            out.append(&mut queued);
-        }
+        self.drain_outbox(&mut out);
 
         if !self.closing {
             let elapsed = self.last_active.elapsed();
@@ -1168,111 +1187,12 @@ impl ConnectionHandler for LoginConnection {
 
     fn on_disconnect(&mut self) {
         if self.stage == Stage::InGame {
-            if let (Some(ref account_id), Some(char_idx)) =
-                (self.account_id.as_ref(), self.current_char_index)
-            {
-                let magics = {
-                    let world = self.world.lock().unwrap();
-                    world.player_magics(self.session_id)
-                };
-                let _ = self
-                    .store
-                    .save_character_magics(account_id, char_idx, &magics);
-
-                let (inventory, equipment) = {
-                    let world = self.world.lock().unwrap();
-                    world
-                        .player_items(self.session_id)
-                        .unwrap_or((crystal_server_core::item::Inventory::new_default(), crystal_server_core::item::Equipment::new_default()))
-                };
-                let refine_slots = {
-                    let world = self.world.lock().unwrap();
-                    world
-                        .player_refine_slots(self.session_id)
-                        .unwrap_or_else(|| vec![None; 16])
-                };
-                let _ = self
-                    .store
-                    .save_character_items(account_id, char_idx, &inventory, &equipment, &refine_slots);
-
-                let pos = CharacterPosition {
-                    map_index: self.current_map_index,
-                    x: self.current_x,
-                    y: self.current_y,
-                    direction: self.direction,
-                };
-                let _ = self
-                    .store
-                    .save_character_position(account_id, char_idx, &pos);
-
-                if let Some(ch) = self
-                    .characters
-                    .iter()
-                    .find(|c| c.index == char_idx)
-                {
-                    let _ = self
-                        .store
-                        .update_character_level(account_id, char_idx, ch.level);
-                }
+            self.close_trade(&mut Vec::new());
+            self.handle_refine_cancel(&mut Vec::new());
+            if let Err(error) = self.save_character() {
+                tracing::error!(?error, "断线保存失败");
             }
-
-            // Snapshot current party membership so we can notify remaining
-            // members after this player is removed from the world, mirroring
-            // C# PlayerObject.LeaveGroup on despawn.
-            let party_members_before = {
-                let world = self.world.lock().unwrap();
-                world.party_members_for_session(self.session_id)
-            };
-
-            // Remove the player from the world state and occupancy tracking so
-            // that disconnected characters no longer block movement.
-            {
-                let mut world = self.world.lock().unwrap();
-                world.remove_player_from_world(self.session_id);
-            }
-
-            if let Some(members_before) = party_members_before {
-                let total = members_before.len();
-                if total >= 2 {
-                    let leaver_sid = self.session_id;
-                    let leaving_name = members_before
-                        .iter()
-                        .find(|(sid, _)| *sid == leaver_sid)
-                        .map(|(_, name)| name.clone())
-                        .unwrap_or_else(String::new);
-
-                    let mut outboxes = self.outboxes.lock().unwrap();
-                    if total > 2 && !leaving_name.is_empty() {
-                        let pkt = SDeleteMember {
-                            name: leaving_name.clone(),
-                        };
-                        if let Ok(raw) = pkt.encode() {
-                            let encoded = super::LoginConnection::encode_raw(raw);
-                            for (sid, _) in &members_before {
-                                if *sid == leaver_sid {
-                                    continue;
-                                }
-                                outboxes
-                                    .entry(*sid)
-                                    .or_default()
-                                    .push(encoded.clone());
-                            }
-                        }
-                    } else {
-                        let pkt = SDeleteGroup;
-                        let encoded = super::LoginConnection::encode_raw(pkt.encode());
-                        for (sid, _) in &members_before {
-                            if *sid == leaver_sid {
-                                continue;
-                            }
-                            outboxes
-                                .entry(*sid)
-                                .or_default()
-                                .push(encoded.clone());
-                        }
-                    }
-                }
-            }
+            self.leave_world();
         }
 
         if let Some(ref account_id) = self.account_id {

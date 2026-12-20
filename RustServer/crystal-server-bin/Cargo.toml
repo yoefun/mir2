@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+bevy_app = { version = "0.14", default-features = false }
+bevy_ecs = { version = "0.14", default-features = false }
+bevy_time = { version = "0.14", default-features = false }
+crystal-game-model = { path = "../crystal-game-model" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 crystal-server-net = { path = "../crystal-server-net" }
 crystal-shared-proto = { path = "../crystal-shared-proto" }
@@ -16,3 +20,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 reqwest = { version = "0.11", features = ["json", "rustls-tls"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rand = "0.8"
+
+[dev-dependencies]
+crystal-client-net = { path = "../crystal-client-net" }
+tempfile = "3"

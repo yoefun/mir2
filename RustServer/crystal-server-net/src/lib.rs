@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crystal_shared_proto::packet::RawPacket;
+use crystal_shared_proto::packet::{PacketBuffer, RawPacket};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -120,7 +120,11 @@ pub async fn run_server(
     ip_block_seconds: u64,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
-    let block_secs = if ip_block_seconds == 0 { 1 } else { ip_block_seconds };
+    let block_secs = if ip_block_seconds == 0 {
+        1
+    } else {
+        ip_block_seconds
+    };
     let limiter = Arc::new(IpLimiter::new(max_ip, Duration::from_secs(block_secs)));
 
     loop {
@@ -164,88 +168,45 @@ async fn handle_connection(
     stream.set_nodelay(true)?;
 
     let mut handler = factory();
-    let initial = handler.on_connect();
-    for response in initial {
-        if let Err(e) = stream.write_all(&response).await {
-            eprintln!("[net] write error during on_connect: {}", e);
-            // Even if the initial write fails, treat this as a disconnect so
-            // the handler can persist any partial state.
-            handler.on_disconnect();
-            return Ok(());
-        }
+    let result = serve(&mut stream, handler.as_mut()).await;
+    handler.on_disconnect();
+    result
+}
+
+/// 每轮读包后合并写出，保留列表中的原始包顺序。所有错误统一回到上层保存角色。
+async fn serve(stream: &mut TcpStream, handler: &mut dyn ConnectionHandler) -> io::Result<()> {
+    let (mut reader, writer) = stream.split();
+    let mut writer = tokio::io::BufWriter::with_capacity(16384, writer);
+    for packet in handler.on_connect() {
+        writer.write_all(&packet).await?;
     }
-    let mut buf = Vec::new();
-    let mut read_buf = [0u8; 4096];
-
-    loop {
-        // Try to read with a small timeout so that even if the client is idle
-        // we still get a chance to poll for outbound data to send.
-        let read_result =
-            tokio::time::timeout(Duration::from_millis(50), stream.read(&mut read_buf)).await;
-
-        match read_result {
-            Ok(Ok(0)) => {
-                // Clean EOF from the client: treat as a normal disconnect.
+    writer.flush().await?;
+    let mut buf = PacketBuffer::default();
+    let mut block = [0u8; 4096];
+    while !handler.should_close() {
+        if let Ok(result) =
+            tokio::time::timeout(Duration::from_millis(50), reader.read(&mut block)).await
+        {
+            let n = result?;
+            if n == 0 {
                 break;
             }
-            Ok(Ok(n)) => {
-                buf.extend_from_slice(&read_buf[..n]);
-
-                loop {
-                    match RawPacket::decode(&buf) {
-                        Some((packet, remaining)) => {
-                            let responses = handler.handle_packet(packet);
-                            for response in responses {
-                                if let Err(e) = stream.write_all(&response).await {
-                                    // Write error while sending a response; log and
-                                    // treat this as a disconnect. Call on_disconnect
-                                    // immediately so we don't lose any in-memory
-                                    // state for the active character.
-                                    eprintln!("[net] write error to client: {}", e);
-                                    handler.on_disconnect();
-                                    return Ok(());
-                                }
-                            }
-                            buf = remaining.to_vec();
-                        }
-                        None => break,
-                    }
+            buf.push(&block[..n]);
+            while let Some(packet) = buf.next_packet()? {
+                for response in handler.handle_packet(packet) {
+                    writer.write_all(&response).await?;
+                }
+                if handler.should_close() {
+                    break;
                 }
             }
-            Ok(Err(e)) => {
-                // Socket read error (e.g. connection reset by peer). Log and
-                // break so we can still call on_disconnect below instead of
-                // returning early and skipping persistence.
-                eprintln!("[net] read error from client: {}", e);
-                break;
-            }
-            Err(_elapsed) => {
-                // Timed out waiting for client data; fall through to
-                // poll_outbound below.
+        }
+        if !handler.should_close() {
+            for response in handler.poll_outbound() {
+                writer.write_all(&response).await?;
             }
         }
-
-        let outbound = handler.poll_outbound();
-        for response in outbound {
-            if let Err(e) = stream.write_all(&response).await {
-                // Write error while sending a response; log and
-                // treat this as a disconnect. Call on_disconnect
-                // immediately so we don't lose any in-memory
-                // state for the active character.
-                eprintln!("[net] write error to client: {}", e);
-                handler.on_disconnect();
-                return Ok(());
-            }
-        }
-
-        if handler.should_close() {
-            break;
-        }
+        writer.flush().await?;
     }
-
-    // Notify the handler that the connection is closing so it can persist
-    // any in-memory state (e.g. character position) if desired.
-    handler.on_disconnect();
-
     Ok(())
 }

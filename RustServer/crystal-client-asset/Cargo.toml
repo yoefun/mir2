@@ -4,8 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-bevy = "0.14"
+bevy.workspace = true
+crystal-game-model = { path = "../crystal-game-model" }
 crystal-lib = { path = "../crystal-lib" }
 crystal-client-config = { path = "../crystal-client-config" }
 thiserror = "1.0"
+hound = "3.5"
 

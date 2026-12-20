@@ -1,7 +1,7 @@
 use crate::item::{Equipment, Inventory};
 use crystal_shared_proto::item_types::{ItemInfoData, UserItemData};
 use crate::stats::Stat;
-use crate::stats_util::aggregate_equipment_stats;
+use crate::stats_util::aggregated_item_stats;
 use crate::world::magic::UserMagic;
 use crate::world::buff::PlayerBuff;
 use crate::world::party::PartyId;
@@ -53,22 +53,25 @@ pub struct PlayerState {
     pub hp: i32,
     pub mp: i32,
     pub next_regen_time_ms: i64,
+    pub(crate) pot_hp:u16,
+    pub(crate) pot_mp:u16,
+    pub(crate) pot_time_ms:i64,
+    pub(crate) unlock_curse:bool,
     /// Accumulated fractional life-steal (HPDrain) like C# HumanObject.HpDrain.
     pub hp_drain: f32,
     /// Accumulated vampirism healing amount (mirroring C# HumanObject.VampAmount)
     pub vamp_amount: u16,
     /// Next time (ms since epoch) when vampirism healing should be applied (mirroring C# HumanObject.VampTime)
     pub vamp_time_ms: i64,
+    pub heal_amount: u16,
+    pub heal_time_ms: i64,
     pub dead: bool,
     pub hidden: bool,
     pub inventory: Inventory,
     pub equipment: Equipment,
     /// Refine slots for item refinement system (16 slots, matching C# CharacterInfo.Refine)
     pub refine_slots: Vec<Option<UserItemData>>,
-    /// Current item being refined (matching C# CharacterInfo.CurrentRefine)
-    pub current_refine: Option<UserItemData>,
-    /// Time remaining for refine completion in milliseconds (matching C# CharacterInfo.RefineTimeRemaining)
-    pub refine_time_remaining_ms: i64,
+    pub refining: Option<crate::account::Refinement>,
     pub riding_mount: bool,
     pub slaying_charged: bool,
     /// FatalSword active state (mirroring C# HumanObject.FatalSword)
@@ -90,7 +93,10 @@ pub struct PlayerState {
     pub trade_gold: u32,
     pub trade_locked: bool,
     pub trade: Vec<Option<UserItemData>>,
+    pub(crate) trade_owner:Option<(String,crate::account::CharacterStats)>,
+    pub(crate) trade_receipt:Option<super::trade::Receipt>,
     pub pk_points: i32,
+    pub(super) sent_reputation: (i32,i32),
     pub brown_time_ms: i64,
     pub last_hit_time_ms: i64,
     pub last_hitter_session_id: Option<SessionId>,
@@ -104,6 +110,8 @@ pub struct PlayerState {
     pub attack_mode: u8,
     pub pet_mode: u8,
     pub next_action_time_ms: i64,
+    pub next_attack_time_ms: i64,
+    pub flaming_sword_until_ms: i64,
     pub next_spell_time_ms: i64,
     pub in_trap_rock: bool,
     /// Active poisons applied to this player. This mirrors the legacy C#
@@ -117,13 +125,38 @@ pub struct PlayerState {
     pub friends: Vec<FriendEntry>,
     pub quests: HashMap<QuestId, QuestProgress>,
     pub completed_quests: Vec<i32>,
+    pub quest_inventory: Vec<Option<UserItemData>>,
+    pub(crate) inactive_quests: Vec<crate::quest::SavedQuest>,
+    pub(crate) quest_updates: Vec<super::quest_runtime::QuestUpdate>,
     pub reincarnation_host_session_id: Option<SessionId>,
     pub reincarnation_ready: bool,
     pub reincarnation_target_session_id: Option<SessionId>,
     pub reincarnation_expire_time_ms: i64,
 }
 
+impl PlayerState {
+    pub(super) fn refresh_buffs(&mut self) {
+        self.stats.buffs.clear();
+        for buff in &self.active_buffs {
+            self.stats.buffs.add(&buff.stats);
+        }
+        self.stats.mark_dirty(super::player_stats::RecalcReason::BuffChanged);
+        self.stats.recalc_if_dirty_for_job(self.job);
+    }
+}
+
 impl<P: WorldProvider> World<P> {
+    /// 进入视野时也要还原死亡、毒色与魔法盾。其余增益目标仅收到有时限的本人包。
+    pub fn player_condition(&self,sid:SessionId)->(bool,u16,bool) {
+        self.players.get(&sid).map_or((false,0,false),|p|{
+            (p.dead,p.current_poison_mask,p.active_buffs.iter().any(|b|b.buff_type==super::BuffType::MagicShield))
+        })
+    }
+
+    pub fn player_stat(&self, session_id: SessionId, stat: Stat) -> Option<i32> {
+        self.players.get(&session_id).map(|player| player.stats.total.get(stat))
+    }
+
     pub(super) fn upsert_player(
         &mut self,
         session_id: SessionId,
@@ -211,16 +244,18 @@ impl<P: WorldProvider> World<P> {
                     hp: max_hp,
                     mp: max_mp,
                     next_regen_time_ms: 0,
+                    pot_hp:0, pot_mp:0, pot_time_ms:0, unlock_curse:false,
                     hp_drain: 0.0,
                     vamp_amount: 0,
                     vamp_time_ms: 0,
+                    heal_amount: 0,
+                    heal_time_ms: 0,
                     dead: false,
                     hidden: false,
                     inventory,
                     equipment,
                     refine_slots: vec![None; 16], // 16 refine slots, matching C# CharacterInfo.Refine
-                    current_refine: None, // No item being refined initially
-                    refine_time_remaining_ms: 0, // No refine time remaining initially
+                    refining: None,
                     riding_mount: false,
                     slaying_charged: false,
                     fatal_sword: false,
@@ -231,8 +266,11 @@ impl<P: WorldProvider> World<P> {
                     trade_partner: None,
                     trade_gold: 0,
                     trade_locked: false,
-                    trade: Vec::new(),
+                    trade: vec![None;crate::item::TRADE_SIZE],
+                    trade_owner:None,
+                    trade_receipt:None,
                     pk_points: 0,
+                    sent_reputation:(0,-1),
                     brown_time_ms: 0,
                     last_hit_time_ms: 0,
                     last_hitter_session_id: None,
@@ -246,6 +284,8 @@ impl<P: WorldProvider> World<P> {
                     attack_mode: 0,
                     pet_mode: 0,
                     next_action_time_ms: 0,
+                    next_attack_time_ms: 0,
+                    flaming_sword_until_ms: 0,
                     next_spell_time_ms: 0,
                     in_trap_rock: false,
                     poisons: Vec::new(),
@@ -255,6 +295,9 @@ impl<P: WorldProvider> World<P> {
                     friends: Vec::new(),
                     quests: HashMap::new(),
                     completed_quests: Vec::new(),
+                    quest_inventory: vec![None;crate::item::QUEST_INVENTORY_SIZE],
+                    inactive_quests: Vec::new(),
+                    quest_updates: Vec::new(),
                     reincarnation_host_session_id: None,
                     reincarnation_ready: false,
                     reincarnation_target_session_id: None,
@@ -454,14 +497,9 @@ impl<P: WorldProvider> World<P> {
     /// Learn a new magic for the given player session. If the magic is already
     /// present, this is a no-op and returns None.
     pub fn learn_magic_for_player(&mut self, session_id: SessionId, spell: u8) -> Option<UserMagic> {
-        let player = self.players.get_mut(&session_id)?;
-        if player.magics.iter().any(|m| m.spell == spell) {
-            return None;
-        }
-
-        let magic = UserMagic::new(spell);
-        player.magics.push(magic.clone());
-        Some(magic)
+        let learned=self.players.get_mut(&session_id)?.learn(spell)?;
+        self.recompute_player_passives_for_session(session_id);
+        Some(learned)
     }
 
     /// Update the level and experience for an existing magic on the given
@@ -475,9 +513,12 @@ impl<P: WorldProvider> World<P> {
     ) -> Option<UserMagic> {
         let player = self.players.get_mut(&session_id)?;
         let magic = player.magics.iter_mut().find(|m| m.spell == spell)?;
+        if level>3 {return None;}
         magic.level = level;
         magic.experience = experience;
-        Some(magic.clone())
+        let updated=magic.clone();
+        self.recompute_player_passives_for_session(session_id);
+        Some(updated)
     }
 
     /// Update the quickbar key binding for a magic on the given player.
@@ -491,6 +532,9 @@ impl<P: WorldProvider> World<P> {
         key: u8,
     ) -> Option<Vec<UserMagic>> {
         let player = self.players.get_mut(&session_id)?;
+        if key > 8 || !player.magics.iter().any(|m| m.spell == spell) {
+            return None;
+        }
         for magic in &mut player.magics {
             if magic.spell != spell {
                 if magic.key == key {
@@ -514,16 +558,13 @@ impl<P: WorldProvider> World<P> {
 
     pub fn recalc_player_equipment_stats(&mut self, session_id: SessionId) {
         let (job, equip_stats) = if let Some(player) = self.players.get(&session_id) {
-            let mut equipped = Vec::new();
-            for slot in &player.equipment.slots {
-                if let Some(user_item) = slot {
-                    if let Some(info) = self.provider.get_item_info(user_item.item_index) {
-                        equipped.push((info.clone(), user_item.clone()));
-                    }
+            let mut stats=crate::stats::Stats::default();
+            for item in player.equipment.slots.iter().flatten() {
+                if let Some(info)=self.provider.get_item_info(item.item_index){
+                    if info.durability!=0 && item.current_dura==0 {continue;}
+                    stats.add(&aggregated_item_stats(info,item));
                 }
             }
-
-            let stats = aggregate_equipment_stats(&equipped);
             (player.job, stats)
         } else {
             return;
@@ -650,12 +691,16 @@ impl<P: WorldProvider> World<P> {
         y: i32,
         direction: u8,
     ) -> Option<(i32, i32, i32, u8, i32, i32)> {
+        if !self.players.get(&session_id)?.dead || direction>=8 {return None;}
+        let map=self.get_or_load_map(map_index)?;
+        // TownRevive 允许多人重叠在同一出生点，仍须先验证地图与地形。
+        if !map.valid_point(x,y) {return None;}
+        self.spawn_monsters_for_map(map_index,&map);
         let player = self.players.get_mut(&session_id)?;
-
-        if !player.dead && player.hp > 0 {
-            return None;
-        }
-
+        let old=(player.map_index,player.x,player.y);
+        player.poisons.clear();
+        player.current_poison_mask=0;
+        player.in_trap_rock=false;
         player.map_index = map_index;
         player.x = x;
         player.y = y;
@@ -668,14 +713,9 @@ impl<P: WorldProvider> World<P> {
         player.mp = max_mp;
         player.dead = false;
 
-        Some((
-            player.map_index,
-            player.x,
-            player.y,
-            player.direction,
-            player.hp,
-            player.mp,
-        ))
+        self.remove_player_from_occupancy(session_id,old.0,old.1,old.2);
+        self.add_player_to_occupancy(session_id,map_index,x,y);
+        Some((map_index,x,y,direction,max_hp,max_mp))
     }
 
     pub fn accept_reincarnation_for_session(
@@ -824,6 +864,10 @@ impl<P: WorldProvider> World<P> {
         self.players.get(&session_id).map(|p| p.level)
     }
 
+    pub fn player_experience(&self, session_id: SessionId) -> Option<i64> {
+        self.players.get(&session_id).map(|p| p.experience)
+    }
+
     pub fn player_pk_points(&self, session_id: SessionId) -> Option<i32> {
         self.players.get(&session_id).map(|p| p.pk_points)
     }
@@ -859,40 +903,17 @@ impl<P: WorldProvider> World<P> {
         }
     }
 
-    /// Get player's current refine item
-    pub fn player_current_refine(&self, session_id: SessionId) -> Option<UserItemData> {
-        self.players
-            .get(&session_id)
-            .and_then(|p| p.current_refine.clone())
+    pub fn player_refinement(&self,sid:SessionId)->Option<&crate::account::Refinement>{
+        self.players.get(&sid)?.refining.as_ref()
     }
 
-    /// Set player's current refine item
-    pub fn set_player_current_refine(
-        &mut self,
-        session_id: SessionId,
-        current_refine: Option<UserItemData>,
-    ) {
-        if let Some(player) = self.players.get_mut(&session_id) {
-            player.current_refine = current_refine;
-        }
+    pub fn restore_refinement(&mut self,sid:SessionId,job:Option<crate::account::Refinement>){
+        if let Some(p)=self.players.get_mut(&sid){p.refining=job;}
     }
 
-    /// Get player's refine time remaining
-    pub fn player_refine_time_remaining(&self, session_id: SessionId) -> Option<i64> {
-        self.players
-            .get(&session_id)
-            .map(|p| p.refine_time_remaining_ms)
-    }
-
-    /// Set player's refine time remaining
-    pub fn set_player_refine_time_remaining(
-        &mut self,
-        session_id: SessionId,
-        refine_time_remaining_ms: i64,
-    ) {
-        if let Some(player) = self.players.get_mut(&session_id) {
-            player.refine_time_remaining_ms = refine_time_remaining_ms;
-        }
+    pub fn character_assets(&self,sid:SessionId,account:String,stats:crate::account::CharacterStats)->Option<crate::account::CharacterAssets>{
+        let p=self.players.get(&sid)?;
+        Some(crate::account::CharacterAssets::snapshot(account,stats,p))
     }
 
     pub fn deposit_trade_item_for_player(
@@ -912,7 +933,7 @@ impl<P: WorldProvider> World<P> {
         let from = from as usize;
         let to = to as usize;
 
-        if from >= player.inventory.len() || to >= player.trade.len() {
+        if player.trade_partner.is_none() || player.dead || from >= player.inventory.len() || to >= player.trade.len() {
             return false;
         }
 
@@ -966,7 +987,7 @@ impl<P: WorldProvider> World<P> {
         let from = from as usize;
         let to = to as usize;
 
-        if from >= player.trade.len() || to >= player.inventory.len() {
+        if player.trade_partner.is_none() || player.dead || from >= player.trade.len() || to >= player.inventory.len() {
             return false;
         }
 
@@ -1064,6 +1085,9 @@ impl<P: WorldProvider> World<P> {
             None => return false,
         };
 
+        if player.equipment.slots[slot].as_ref().is_some_and(|i|i.cursed) && !std::mem::take(&mut player.unlock_curse){
+            return false;
+        }
         let from_item = player.inventory.slots[from_index].take();
         let to_item = player.equipment.slots[slot].take();
         player.equipment.slots[slot] = from_item;
@@ -1124,6 +1148,9 @@ impl<P: WorldProvider> World<P> {
             None => return false,
         };
 
+        if player.equipment.slots[from_index].as_ref().is_some_and(|i|i.cursed) && !std::mem::take(&mut player.unlock_curse){
+            return false;
+        }
         let from_item = player.equipment.slots[from_index].take();
         if from_item.is_none() {
             return false;
@@ -1287,13 +1314,7 @@ impl<P: WorldProvider> World<P> {
         // Generate unique ID similar to other item creation: use session_id and timestamp/counter
         let mut split_item = from_item.clone();
         split_item.count = count;
-        // Generate a new unique ID by combining session_id with a counter
-        // Use a simple approach: session_id in upper bits, timestamp-based counter in lower bits
-        let time_based = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
-        split_item.unique_id = ((session_id as u64) << 32) | (time_based & 0xFFFF_FFFF);
+        split_item.unique_id=crate::item::next_item_id();
 
         // Update source item count
         if let Some(ref mut source) = player.inventory.slots[from_index] {
@@ -2472,7 +2493,6 @@ impl<P: WorldProvider> World<P> {
         //     gender_bit
         // );
 
-        let mut counter: u64 = 0;
 
         for info in self.provider.item_infos() {
             let matches_class = (info.required_class & class_bit) != 0;
@@ -2515,10 +2535,7 @@ impl<P: WorldProvider> World<P> {
                 .skip(6)
                 .find(|s| s.is_none())
             {
-                counter = counter.saturating_add(1);
-                let unique_id = ((job.as_u8() as u64) << 56)
-                    | ((gender as u64) << 48)
-                    | counter;
+                let unique_id = crate::item::next_item_id();
                 let item = crate::item::create_fresh_user_item(info, unique_id, 1);
                 *slot = Some(item);
             } else {
@@ -2540,5 +2557,13 @@ impl<P: WorldProvider> World<P> {
 
         inventory
     }
+}
+
+pub fn name_colour(pk:i32,brown:bool)->i32{
+    // PlayerObject.GetNameColour 中红名优先于褐名。
+    if pk>=200 {0xffff0000_u32 as i32}
+    else if brown {0xff8b4513_u32 as i32}
+    else if pk>=100 {0xffffff00_u32 as i32}
+    else {-1}
 }
 

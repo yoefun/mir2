@@ -1,47 +1,24 @@
-//! Combat system module
-//! 
-//! This module handles all combat-related functionality including:
-//! - Attack commands (ranged, melee, magic)
-//! - Damage calculation and application
-//! - Combat buffs and effects
-//! - Negative effects (freezing, poisoning, paralysis)
-//! - Elemental damage system
-//! - Utility functions
-
+//! 经典战斗。命令、命中、磨损、死亡与经验按职责拆分。
 pub mod commands;
-pub mod damage;
-pub mod buffs;
-pub mod effects;
-pub mod elemental;
+mod control;
+mod death;
+mod experience;
+pub(crate) mod impact;
 pub mod utils;
+mod wear;
 
-// Re-export commonly used functions
-pub use damage::{apply_damage_to_player, heal_player, apply_equipment_durability_loss};
-pub use buffs::{player_has_buff, remove_player_buff};
-pub use effects::{apply_negative_effects, apply_negative_effects_with_level_offset};
+// 旧版伤害链包含元素、反击和扩展职业效果，保留源文件供对照，1.76 不注册。
+// pub mod damage;
+// pub mod buffs;
+// pub mod effects;
+// pub mod elemental;
 pub use utils::can_attack;
 
-// Note: Elemental functions are methods on World<P>, so they are not re-exported here.
-// Access them through the World type or import directly from the submodules if needed.
+use super::{BuffType, SessionId, World, WorldProvider};
 
-/// Delay in milliseconds for log actions (matches C# Globals.LogDelay)
-pub const LOG_DELAY_MS: u64 = 6000;
-
-/// Delay in milliseconds for operate actions (matches C# settings)
-pub const OPERATE_DELAY_MS: u64 = 1000;
-
-/// Helper struct for player damage calculation data
-pub struct PlayerDamageData {
-    pub hp: i32,
-    pub stats: crate::stats::Stats,
-    pub current_poison_mask: u16,
-    pub dead: bool,
+pub fn player_has_buff<P: WorldProvider>(world: &World<P>, sid: SessionId, kind: BuffType) -> bool {
+    world
+        .players
+        .get(&sid)
+        .is_some_and(|p| p.active_buffs.iter().any(|b| b.buff_type == kind))
 }
-
-/// Helper struct for player position data
-pub struct PlayerPosition {
-    pub x: i32,
-    pub y: i32,
-    pub direction: u8,
-}
-

@@ -1,13 +1,25 @@
 use crate::stats::Stat;
-use crate::world::types::{BuffProperty, BuffType, PoisonType, DamageType};
+use crate::world::types::{BuffProperty, BuffType};
 use crate::world::Spell;
 use crate::world::provider::WorldProvider;
 
 use super::{SessionId, World, WorldEvent};
 
+pub(super) fn pk_interval()->i64 {
+    i64::from(super::configs::setup_config().game.pk_delay.max(1))*1000
+}
+
 impl<P: WorldProvider> World<P> {
     pub fn process_player_buffs(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
         for (&session_id, player) in &mut self.players {
+            if player.flaming_sword_until_ms > 0 && now_ms >= player.flaming_sword_until_ms {
+                player.flaming_sword_until_ms = 0;
+                let spell_id = Spell::FlamingSword as u8;
+                if player.spell_toggles.remove(&spell_id) {
+                    events.push(WorldEvent::SpellToggle {session_id,spell_id,enabled:false});
+                }
+            }
+            if player.active_buffs.is_empty() { continue; }
             let mut removed_indices: Vec<usize> = Vec::new();
             let mut stats_changed = false;
 
@@ -96,11 +108,7 @@ impl<P: WorldProvider> World<P> {
             }
 
             if stats_changed {
-                player.stats.buffs.clear();
-                for b in &player.active_buffs {
-                    player.stats.buffs.add(&b.stats);
-                }
-                player.stats.recalc_if_dirty_for_job(player.job);
+                player.refresh_buffs();
             }
 
             // After processing expirations for this player, recompute whether
@@ -188,347 +196,88 @@ impl<P: WorldProvider> World<P> {
         }
     }
 
-    /// Process per-player poisons, approximating the core behaviour of
-    /// C# HumanObject.ProcessPoison for damage-over-time poisons. This
-    /// currently handles Green/Bleeding DOT ticks and maintains a
-    /// bitmask of active poison types and emits Poisoned/ObjectPoisoned
-    /// style events for network synchronisation.
-    pub fn process_player_poison(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
-        // Collect PvP-attributable poison hits so we can route them through
-        // the unified PK/Brown logic after releasing per-player borrows.
-        let mut pending_poison_hits: Vec<(SessionId, SessionId, i32, i32)> = Vec::new();
-        // Duration/tick semantics mirror the C# Poison struct where Time
-        // counts ticks and TickTime/TickSpeed control the next tick.
-        for player in self.players.values_mut() {
-            if player.dead {
-                continue;
-            }
-
-            let old_mask = player.current_poison_mask;
-
-            if !player.poisons.is_empty() {
-                let mut idx = player.poisons.len();
-                while idx > 0 {
-                    idx -= 1;
-
-                    let mut remove = false;
-                    {
-                        let poison = &mut player.poisons[idx];
-
-                        if now_ms > poison.tick_time_ms {
-                            poison.time = poison.time.saturating_add(1);
-
-                            let step = poison.tick_speed_ms.max(0);
-                            poison.tick_time_ms = if step > 0 {
-                                now_ms.saturating_add(step)
-                            } else {
-                                now_ms
-                            };
-
-                            if poison.time >= poison.duration {
-                                remove = true;
-                            }
-
-                            match poison.poison_type {
-                                PoisonType::Green | PoisonType::Bleeding => {
-                                    let dmg = poison.value.max(0);
-                                    if dmg > 0 {
-                                        if let Some(att_sid) = poison.owner_session_id {
-                                            // Route PvP poison damage through unified PK logic.
-                                            if att_sid != player.session_id {
-                                                pending_poison_hits.push((
-                                                    att_sid,
-                                                    player.session_id,
-                                                    dmg,
-                                                    player.map_index,
-                                                ));
-                                                // Delay regen even when damage is routed through PK path.
-                                                const REGEN_DELAY_MS: i64 = 10_000;
-                                                player.next_regen_time_ms =
-                                                    now_ms.saturating_add(REGEN_DELAY_MS);
-                                                // Skip direct HP change; handled in PK path.
-                                                continue;
-                                            }
-                                        }
-
-                                        let max_hp = player.stats.total.get(Stat::HP).max(1);
-                                        let old_hp = player.hp.max(0).min(max_hp);
-
-                                        let new_hp = old_hp.saturating_sub(dmg);
-                                        player.hp = new_hp;
-                                        if player.hp <= 0 {
-                                            player.dead = true;
-                                        }
-
-                                        // Mirror C# RegenTime = Envir.Time + RegenDelay
-                                        // so that poison damage delays natural regen.
-                                        const REGEN_DELAY_MS: i64 = 10_000;
-                                        player.next_regen_time_ms =
-                                            now_ms.saturating_add(REGEN_DELAY_MS);
-                                    }
-                                }
-                                PoisonType::Red => {
-                                    // Red poison reduces both HP and MP
-                                    let dmg = poison.value.max(0);
-                                    if dmg > 0 {
-                                        if let Some(att_sid) = poison.owner_session_id {
-                                            if att_sid != player.session_id {
-                                                pending_poison_hits.push((
-                                                    att_sid,
-                                                    player.session_id,
-                                                    dmg,
-                                                    player.map_index,
-                                                ));
-                                                // Regen delay still applies.
-                                                const REGEN_DELAY_MS: i64 = 10_000;
-                                                player.next_regen_time_ms =
-                                                    now_ms.saturating_add(REGEN_DELAY_MS);
-                                                // Apply MP reduction locally (PK path only handles HP).
-                                                let max_mp = player.stats.total.get(Stat::MP).max(0);
-                                                let old_mp = player.mp.max(0).min(max_mp);
-                                                let new_mp = old_mp.saturating_sub(dmg);
-                                                player.mp = new_mp;
-                                                continue;
-                                            }
-                                        }
-
-                                        // HP damage
-                                        let max_hp = player.stats.total.get(Stat::HP).max(1);
-                                        let old_hp = player.hp.max(0).min(max_hp);
-
-                                        let new_hp = old_hp.saturating_sub(dmg);
-                                        player.hp = new_hp;
-                                        if player.hp <= 0 {
-                                            player.dead = true;
-                                        }
-
-                                        // MP damage
-                                        let max_mp = player.stats.total.get(Stat::MP).max(0);
-                                        let old_mp = player.mp.max(0).min(max_mp);
-                                        let new_mp = old_mp.saturating_sub(dmg);
-                                        player.mp = new_mp;
-
-                                        // Regen delay
-                                        const REGEN_DELAY_MS: i64 = 10_000;
-                                        player.next_regen_time_ms =
-                                            now_ms.saturating_add(REGEN_DELAY_MS);
-                                    }
-                                }
-                                PoisonType::DelayedExplosion => {
-                                    // Explosion triggers at the end of duration
-                                    if poison.time >= poison.duration {
-                                        let dmg = poison.value.max(0) * 2; // Double damage for explosion
-                                        if dmg > 0 {
-                                            if let Some(att_sid) = poison.owner_session_id {
-                                                if att_sid != player.session_id {
-                                                    pending_poison_hits.push((
-                                                        att_sid,
-                                                        player.session_id,
-                                                        dmg,
-                                                        player.map_index,
-                                                    ));
-                                                    const REGEN_DELAY_MS: i64 = 10_000;
-                                                    player.next_regen_time_ms =
-                                                        now_ms.saturating_add(REGEN_DELAY_MS);
-                                                    // Skip direct HP change; handled in PK path.
-                                                    // Clear poison after explosion.
-                                                    remove = true;
-                                                    continue;
-                                                }
-                                            }
-
-                                            let max_hp = player.stats.total.get(Stat::HP).max(1);
-                                            let old_hp = player.hp.max(0).min(max_hp);
-
-                                            let new_hp = old_hp.saturating_sub(dmg);
-                                            player.hp = new_hp;
-                                            if player.hp <= 0 {
-                                                player.dead = true;
-                                            }
-                                        }
-                                    }
-                                }
-                                PoisonType::Slow => {
-                                    // Slow poison reduces movement speed
-                                    // This would need to be handled by the movement system
-                                    // For now, we just track the poison state
-                                }
-                                PoisonType::Frozen => {
-                                    // Frozen prevents movement completely
-                                    // This would need to be handled by the movement system
-                                    // For now, we just track the poison state
-                                }
-                                PoisonType::Stun => {
-                                    // Stun prevents all actions
-                                    // This would need to be handled by the action system
-                                    // For now, we just track the poison state
-                                }
-                                PoisonType::Paralysis | PoisonType::LRParalysis => {
-                                    // Paralysis prevents movement but allows other actions
-                                    // This would need to be handled by the movement system
-                                    // For now, we just track the poison state
-                                }
-                                PoisonType::Blindness => {
-                                    // Blindness reduces accuracy and visibility
-                                    // This would need to be handled by the combat system
-                                    // For now, we just track the poison state
-                                }
-                                PoisonType::Dazed => {
-                                    // Dazed causes confusion in movement
-                                    // This would need to be handled by the movement system
-                                    // For now, we just track the poison state
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-
-                    if remove {
-                        player.poisons.remove(idx);
-                    }
-                }
-            }
-
-            let mut mask: u16 = 0;
-            for poison in &player.poisons {
-                mask |= poison.poison_type.as_u16();
-            }
-
-            player.current_poison_mask = mask;
-
-            if mask != old_mask {
-                events.push(WorldEvent::Poisoned {
-                    session_id: player.session_id,
-                    poison: mask,
-                });
-            }
-        }
-
-        // Apply deferred PvP poison hits so PK/Brown/death logic mirrors C#.
-        for (att_sid, tgt_sid, dmg, map_index) in pending_poison_hits {
-            self.apply_player_hit_from_player(
-                att_sid,
-                tgt_sid,
-                map_index,
-                dmg,
-                DamageType::Physical.as_u8(),
-                None,
-                None,
-                None,
-                true, // allow_pk_points
-                events,
-            );
-        }
-    }
-
     pub fn process_player_regen(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
-        const REGEN_INTERVAL_MS: i64 = 10_000; // C# HumanObject.RegenDelay
-        const HEALTH_REGEN_WEIGHT: i32 = 10; // Settings.HealthRegenWeight
-        const MANA_REGEN_WEIGHT: i32 = 10; // Settings.ManaRegenWeight
-
-        for player in self.players.values_mut() {
-            if player.dead {
+        fn natural(max: i32, recovery: i32, weight: u8) -> i32 {
+            let base = (max as f32 * 0.03) as i32 + 1;
+            if weight == 0 {return base}
+            (i64::from(base) + i64::from(base) * i64::from(recovery.max(0)) / i64::from(weight))
+                .min(i64::from(i32::MAX)) as i32
+        }
+        fn take(pool: &mut u16, limit: u16) -> i32 {
+            let amount = (*pool).min(limit);
+            *pool -= amount;
+            i32::from(amount)
+        }
+        let cfg = &super::configs::setup_config::setup_config().items;
+        for p in self.players.values_mut() {
+            if p.dead {
+                p.pot_hp = 0;
+                p.pot_mp = 0;
+                p.vamp_amount = 0;
                 continue;
             }
-
-            let max_hp = player.stats.total.get(Stat::HP).max(0);
-            let max_mp = player.stats.total.get(Stat::MP).max(0);
-
-            if max_hp <= 0 && max_mp <= 0 {
-                continue;
-            }
-
-            // Mirror CanRegen/regen delay semantics using next_regen_time_ms.
-            if player.next_regen_time_ms != 0 && now_ms < player.next_regen_time_ms {
-                continue;
-            }
-            player.next_regen_time_ms = now_ms.saturating_add(REGEN_INTERVAL_MS);
-
-            let mut hp_regen: i32 = 0;
-            let mut mp_regen: i32 = 0;
-
-            // C#: Process Vampirism healing (VampAmount -> healthRegen)
-            // C#: if (Envir.Time > VampTime) { VampTime = Envir.Time + VampDelay; ... }
-            const VAMP_DELAY_MS: i64 = 500; // C# HumanObject.VampDelay
-            if player.vamp_amount > 0 && now_ms >= player.vamp_time_ms {
-                player.vamp_time_ms = now_ms.saturating_add(VAMP_DELAY_MS);
-                
-                // C#: if (VampAmount > 10) { healthRegen += 10; VampAmount -= 10; }
-                // C#: else { healthRegen += VampAmount; VampAmount = 0; }
-                if player.vamp_amount > 10 {
-                    hp_regen = hp_regen.saturating_add(10);
-                    player.vamp_amount -= 10;
-                } else {
-                    hp_regen = hp_regen.saturating_add(player.vamp_amount as i32);
-                    player.vamp_amount = 0;
+            let max_hp = p.stats.total.get(Stat::HP).max(0);
+            let max_mp = p.stats.total.get(Stat::MP).max(0);
+            let (before_hp, before_mp) = (p.hp, p.mp);
+            // HumanObject.ProcessRegen 的三组独立计时器。自然回复冷却不能阻塞药效或吸血。
+            if now_ms >= p.next_regen_time_ms {
+                p.next_regen_time_ms = now_ms.saturating_add(10_000);
+                if p.hp < max_hp {
+                    let hp = natural(max_hp, p.stats.total.get(Stat::HealthRecovery), cfg.health_regen_weight);
+                    p.hp = p.hp.saturating_add(hp).min(max_hp);
+                }
+                if p.mp < max_mp {
+                    let mp = natural(max_mp, p.stats.total.get(Stat::SpellRecovery), cfg.mana_regen_weight);
+                    p.mp = p.mp.saturating_add(mp).min(max_mp);
                 }
             }
-
-            if player.hp < max_hp {
-                // Base: 3% of Max HP + 1, mirroring `(Stats[HP] * 0.03F) + 1`.
-                let base = ((max_hp as f32 * 0.03_f32) as i32).saturating_add(1);
-                let recovery = player.stats.total.get(Stat::HealthRecovery).max(0);
-                let bonus = if HEALTH_REGEN_WEIGHT > 0 {
-                    (base as i64 * recovery as i64 / HEALTH_REGEN_WEIGHT as i64) as i32
-                } else {
-                    0
-                };
-                hp_regen = hp_regen.saturating_add(base).saturating_add(bonus);
+            if now_ms >= p.pot_time_ms {
+                p.pot_time_ms = now_ms.saturating_add(200);
+                let amount = 5 + p.level / 10;
+                if p.hp < max_hp {p.hp = p.hp.saturating_add(take(&mut p.pot_hp, amount)).min(max_hp);}
+                if p.mp < max_mp {p.mp = p.mp.saturating_add(take(&mut p.pot_mp, amount)).min(max_mp);}
             }
-
-            if player.mp < max_mp {
-                // Base: 3% of Max MP + 1, mirroring `(Stats[MP] * 0.03F) + 1`.
-                let base = ((max_mp as f32 * 0.03_f32) as i32).saturating_add(1);
-                let recovery = player.stats.total.get(Stat::SpellRecovery).max(0);
-                let bonus = if MANA_REGEN_WEIGHT > 0 {
-                    (base as i64 * recovery as i64 / MANA_REGEN_WEIGHT as i64) as i32
-                } else {
-                    0
-                };
-                mp_regen = base.saturating_add(bonus);
+            if now_ms >= p.heal_time_ms {
+                p.heal_time_ms = now_ms.saturating_add(600);
+                let amount=5+p.level/10+p.heal_amount/10;
+                if p.hp<max_hp {p.hp=p.hp.saturating_add(take(&mut p.heal_amount,amount)).min(max_hp);}
             }
-
-            if hp_regen > 0 && max_hp > 0 {
-                let old_hp = player.hp;
-                let new_hp = old_hp.saturating_add(hp_regen).min(max_hp);
-                let amount = new_hp.saturating_sub(old_hp);
-                if amount > 0 {
-                    player.hp = new_hp;
-                    // C#: BroadcastDamageIndicator(DamageType.Hit, healthRegen) for Vampirism healing
-                    // Show healing effect for any healing (including Vampirism)
-                    events.push(WorldEvent::PlayerHealed {
-                        session_id: player.session_id,
-                        map_index: player.map_index,
-                        x: player.x,
-                        y: player.y,
-                        amount,
-                        new_hp,
-                        show_healing_effect: true, // Show healing indicator
-                    });
-                }
+            if now_ms >= p.vamp_time_ms {
+                p.vamp_time_ms = now_ms.saturating_add(500);
+                let amount = take(&mut p.vamp_amount, 10);
+                if p.hp < max_hp {p.hp = p.hp.saturating_add(amount).min(max_hp);}
             }
-
-            if mp_regen > 0 && max_mp > 0 {
-                let old_mp = player.mp;
-                let new_mp = old_mp.saturating_add(mp_regen).min(max_mp);
-                if new_mp > old_mp {
-                    player.mp = new_mp;
-                }
+            if p.hp >= max_hp {p.pot_hp = 0; p.heal_amount=0;}
+            if p.mp >= max_mp {p.pot_mp = 0;}
+            if p.hp > before_hp {
+                events.push(WorldEvent::PlayerHealed {
+                    session_id: p.session_id, map_index: p.map_index, x: p.x, y: p.y,
+                    amount: p.hp - before_hp, new_hp: p.hp, show_healing_effect: true,
+                });
+            } else if p.mp > before_mp {
+                events.push(WorldEvent::PlayerVitalsChanged { session_id: p.session_id, hp: p.hp, mp: p.mp });
             }
         }
     }
 
-    pub fn process_player_pk(&mut self, now_ms: i64) {
-        const PK_DECAY_INTERVAL_MS: i64 = 12_000;
+    pub fn restore_player_pk(&mut self,sid:SessionId,points:i32){
+        if let Some(p)=self.players.get_mut(&sid){
+            p.pk_points=points.max(0);
+            p.sent_reputation=(p.pk_points,super::player::name_colour(p.pk_points,false));
+            if p.pk_points>0{p.next_pk_decay_ms=self.time_ms.saturating_add(pk_interval());}
+        }
+    }
 
-        for player in self.players.values_mut() {
-            if player.pk_points > 0 {
-                if player.next_pk_decay_ms == 0 || now_ms >= player.next_pk_decay_ms {
-                    player.pk_points = player.pk_points.saturating_sub(1);
-                    player.next_pk_decay_ms = now_ms.saturating_add(PK_DECAY_INTERVAL_MS);
-                }
-            } else {
-                player.next_pk_decay_ms = 0;
+    pub(super) fn process_player_pk(&mut self,now:i64,events:&mut Vec<WorldEvent>){
+        for p in self.players.values_mut(){
+            if p.pk_points>0 && now>p.next_pk_decay_ms{
+                p.pk_points-=1;
+                p.next_pk_decay_ms=now.saturating_add(pk_interval());
+            }
+            let colour=super::player::name_colour(p.pk_points,now<p.brown_time_ms);
+            if (p.pk_points,colour)!=p.sent_reputation{
+                p.sent_reputation=(p.pk_points,colour);
+                events.push(WorldEvent::ReputationChanged{session_id:p.session_id,pk_points:p.pk_points,name_colour_argb:colour});
             }
         }
     }
@@ -614,6 +363,9 @@ impl<P: WorldProvider> World<P> {
                 player.hp = max_hp;
                 player.dead = false;
                 ring.current_dura = ring.current_dura.saturating_sub(DURABILITY_COST);
+                events.push(WorldEvent::DurabilityChanged{
+                    session_id,unique_id:ring.unique_id,current_dura:ring.current_dura
+                });
                 player.last_revival_time_ms = now.saturating_add(REVIVAL_COOLDOWN_MS);
 
                 healed = max_hp.saturating_sub(old_hp);
@@ -645,7 +397,7 @@ impl<P: WorldProvider> World<P> {
 
         events.push(WorldEvent::PartySystemMessage {
             session_id,
-            message: "You have been given a second chance at life".to_string(),
+            message: "复活戒指使你重获新生。".to_string(),
         });
 
         true

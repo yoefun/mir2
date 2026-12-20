@@ -7,15 +7,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use rusqlite::OptionalExtension;
+use crystal_server_core::quest::QuestJournal;
 use crystal_server_core::account::{
     AccountStatus,
     AccountStorage,
     AccountStore,
+    CharacterAssets,
     CharacterPosition,
     CharacterRankRow,
     CharacterStats,
     CharacterSummary,
-    StoredAccount,
+    Refinement,
     StoredFriend,
     StoredHeroState,
     StoredMail,
@@ -122,12 +125,108 @@ impl SqliteAccountStore {
         };
 
         CharacterStats {
+            pk_points: 0,
             hp: hp_val.max(1.0).round() as i32,
             mp: mp_val.max(0.0).round() as i32,
             experience: 0,
             gold: 0,
             credit: 0,
         }
+    }
+
+    fn write_position(
+        conn: &Connection,
+        account_id: &str,
+        index: i32,
+        pos: &CharacterPosition,
+    ) -> Result<(), StoreError> {
+        Self::map_sql_err(conn.execute(
+            "INSERT INTO character_positions (account_id, idx, map_index, x, y, direction)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, idx) DO UPDATE SET
+                 map_index = excluded.map_index,
+                 x = excluded.x,
+                 y = excluded.y,
+                 direction = excluded.direction",
+            (
+                account_id,
+                &index,
+                &pos.map_index,
+                &pos.x,
+                &pos.y,
+                &(pos.direction as i64),
+            ),
+        ))?;
+        Ok(())
+    }
+
+    fn write_magics(conn:&Connection,account_id:&str,index:i32,magics:&[UserMagic])->Result<(),StoreError>{
+        let json=serde_json::to_string(magics).map_err(|e|StoreError::Serde(e.to_string()))?;
+        Self::map_sql_err(conn.execute(
+            "INSERT INTO character_magics (account_id, idx, magics_json)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, idx) DO UPDATE SET magics_json = excluded.magics_json",
+            (account_id,index,json)))?;
+        Ok(())
+    }
+
+    fn write_stats(
+        conn:&Connection,
+        account_id: &str,
+        index: i32,
+        stats: &CharacterStats,
+    ) -> Result<(), StoreError> {
+            Self::map_sql_err(conn.execute(
+                "INSERT INTO character_stats (account_id, idx, hp, mp, experience, gold, credit, pk_points)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(account_id, idx) DO UPDATE SET
+                     hp = excluded.hp,
+                     mp = excluded.mp,
+                     experience = excluded.experience,
+                     gold = excluded.gold,
+                     credit = excluded.credit,
+                     pk_points = excluded.pk_points",
+                (
+                    account_id,
+                    &index,
+                    &stats.hp,
+                    &stats.mp,
+                    &stats.experience,
+                    &stats.gold,
+                    &stats.credit,
+                    stats.pk_points.max(0),
+                ),
+            ))?;
+            Ok(())
+    }
+
+    fn write_items(
+        conn:&Connection,
+        account_id: &str,
+        index: i32,
+        inventory: &Inventory,
+        equipment: &Equipment,
+        refine_slots: &[Option<UserItemData>],
+    ) -> Result<(), StoreError> {
+        let stored = StoredItems {
+            inventory: encode_item_slots(&inventory.slots)
+                .map_err(StoreError::Io)?,
+            equipment: encode_item_slots(&equipment.slots)
+                .map_err(StoreError::Io)?,
+            refine_slots: encode_item_slots(refine_slots)
+                .map_err(StoreError::Io)?,
+        };
+
+        let json = serde_json::to_string(&stored)
+            .map_err(|e| StoreError::Serde(e.to_string()))?;
+
+            Self::map_sql_err(conn.execute(
+                "INSERT INTO character_items (account_id, idx, items_json)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id, idx) DO UPDATE SET items_json = excluded.items_json",
+                (account_id, &index, &json),
+            ))?;
+            Ok(())
     }
 
     fn map_sql_err<T>(res: rusqlite::Result<T>) -> Result<T, StoreError> {
@@ -172,6 +271,13 @@ impl SqliteAccountStore {
                     FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS character_quests (
+                    account_id TEXT NOT NULL,
+                    idx INTEGER NOT NULL,
+                    journal_json TEXT NOT NULL,
+                    PRIMARY KEY (account_id, idx)
+                );
+
                 CREATE TABLE IF NOT EXISTS character_magics (
                     account_id   TEXT NOT NULL,
                     idx          INTEGER NOT NULL,
@@ -210,8 +316,18 @@ impl SqliteAccountStore {
                     experience   INTEGER NOT NULL,
                     gold         INTEGER NOT NULL,
                     credit       INTEGER NOT NULL,
+                    pk_points    INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(account_id, idx),
                     FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS character_refinements(
+                    account_id TEXT NOT NULL,
+                    idx INTEGER NOT NULL,
+                    weapon BLOB NOT NULL,
+                    ready_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY(account_id,idx),
+                    FOREIGN KEY(account_id,idx) REFERENCES characters(account_id,idx) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS character_items (
@@ -268,6 +384,14 @@ impl SqliteAccountStore {
                 );
                 "#,
             ))?;
+            // 旧库升级时保留原有数值。迁移失败应中止打开，避免读档后覆盖。
+            let has_pk:bool=Self::map_sql_err(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('character_stats') WHERE name='pk_points')",
+                [],|r|r.get(0)
+            ))?;
+            if !has_pk{
+                Self::map_sql_err(conn.execute("ALTER TABLE character_stats ADD COLUMN pk_points INTEGER NOT NULL DEFAULT 0",[]))?;
+            }
             let _ = conn.execute(
                 "ALTER TABLE accounts ADD COLUMN banned INTEGER NOT NULL DEFAULT 0",
                 [],
@@ -386,6 +510,89 @@ impl SqliteAccountStore {
 }
 
 impl AccountStore for SqliteAccountStore {
+    fn load_refinement(&self,account:&str,index:i32)->Result<Option<Refinement>,StoreError>{
+        self.with_conn(|conn|{
+            let row=Self::map_sql_err(conn.query_row(
+                "SELECT weapon,ready_at_ms FROM character_refinements WHERE account_id=?1 AND idx=?2",
+                (account,index),|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,i64>(1)?))
+            ).optional())?;
+            row.map(|(bytes,ready_at_ms)|{
+                let weapon=UserItemData::decode_from_bytes(&bytes)?;
+                if weapon.count!=1 || weapon.refine_added==0 || ready_at_ms<0{
+                    return Err(io::Error::new(io::ErrorKind::InvalidData,"升级武器存档损坏").into());
+                }
+                Ok(Refinement{weapon,ready_at_ms})
+            }).transpose()
+        })
+    }
+
+    fn load_quest_journal(&self, account:&str, index:i32)->Result<QuestJournal, StoreError> {
+        self.with_conn(|conn|{
+            let json:Option<String>=Self::map_sql_err(conn.query_row(
+                "SELECT journal_json FROM character_quests WHERE account_id=?1 AND idx=?2",
+                (account,index),|row|row.get(0)).optional())?;
+            match json {
+                None=>Ok(QuestJournal::default()),
+                Some(data)=>serde_json::from_str(&data).map_err(|e|StoreError::Serde(e.to_string())),
+            }
+        })
+    }
+
+    fn save_progress(&self, assets:&CharacterAssets, level:u16, journal:&QuestJournal)->Result<(), StoreError> {
+        let id=assets.account.as_str();
+        let idx=assets.index;
+        let data=serde_json::to_string(journal).map_err(|e|StoreError::Serde(e.to_string()))?;
+        self.with_conn(|conn|{
+            let tx=Self::map_sql_err(conn.unchecked_transaction())?;
+            if Self::map_sql_err(tx.execute(
+                "UPDATE characters SET level = ?3 WHERE account_id = ?1 AND idx = ?2",
+                (id,idx,level)))? !=1 {
+                return Err(io::Error::new(io::ErrorKind::NotFound,"存档角色不存在").into());
+            }
+            Self::write_position(&tx,id,idx,&assets.position)?;
+            if let Some(magics)=&assets.magics{Self::write_magics(&tx,id,idx,magics)?;}
+            Self::write_stats(&tx,id,idx,&assets.stats)?;
+            Self::write_items(&tx,id,idx,&assets.inventory,&assets.equipment,&assets.refine)?;
+            if let Some(order)=&assets.refining{
+                let bytes=order.weapon.encode_to_bytes()?;
+                Self::map_sql_err(tx.execute(
+                    "INSERT INTO character_refinements(account_id,idx,weapon,ready_at_ms) VALUES(?1,?2,?3,?4)
+                     ON CONFLICT(account_id,idx) DO UPDATE SET weapon=excluded.weapon,ready_at_ms=excluded.ready_at_ms",
+                    (id,idx,bytes,order.ready_at_ms)))?;
+            }else{
+                Self::map_sql_err(tx.execute("DELETE FROM character_refinements WHERE account_id=?1 AND idx=?2",(id,idx)))?;
+            }
+            Self::map_sql_err(tx.execute(
+                "INSERT INTO character_quests(account_id,idx,journal_json) VALUES(?1,?2,?3)
+                 ON CONFLICT(account_id,idx) DO UPDATE SET journal_json=excluded.journal_json",
+                (id,idx,&data)))?;
+            Self::map_sql_err(tx.commit())
+        })
+    }
+
+    fn save_trade(&self,changes:&[CharacterAssets;2])->Result<(),StoreError>{
+        if changes[0].account.eq_ignore_ascii_case(&changes[1].account) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,"不能与自己交易").into());
+        }
+        self.with_conn(|conn|{
+            let tx=Self::map_sql_err(conn.unchecked_transaction())?;
+            for change in changes{
+                let id=change.account.as_str();
+                let idx=change.index;
+                let present:bool=Self::map_sql_err(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM characters WHERE account_id=?1 AND idx=?2)",
+                    (id,idx),|row|row.get(0)))?;
+                if !present || u32::try_from(change.stats.gold).is_err(){
+                    return Err(io::Error::new(io::ErrorKind::InvalidData,"交易角色或金币异常").into());
+                }
+                Self::write_position(&tx,id,idx,&change.position)?;
+                Self::write_stats(&tx,id,idx,&change.stats)?;
+                Self::write_items(&tx,id,idx,&change.inventory,&change.equipment,&change.refine)?;
+            }
+            Self::map_sql_err(tx.commit())
+        })
+    }
+
     fn account_exists(&self, id: &str) -> Result<bool, StoreError> {
         self.with_conn(|conn| {
             let mut stmt = Self::map_sql_err(conn.prepare("SELECT 1 FROM accounts WHERE id = ?1 LIMIT 1"))?;
@@ -556,25 +763,7 @@ impl AccountStore for SqliteAccountStore {
             // Initialise basic stats (HP/MP/experience/gold/credit) for the
             // new character, mirroring the C# BaseStats defaults at level 1.
             let stats = SqliteAccountStore::default_stats_for_new_character(class, 1);
-            Self::map_sql_err(conn.execute(
-                "INSERT INTO character_stats (account_id, idx, hp, mp, experience, gold, credit)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(account_id, idx) DO UPDATE SET
-                     hp = excluded.hp,
-                     mp = excluded.mp,
-                     experience = excluded.experience,
-                     gold = excluded.gold,
-                     credit = excluded.credit",
-                (
-                    account_id,
-                    &next_idx,
-                    &stats.hp,
-                    &stats.mp,
-                    &stats.experience,
-                    &stats.gold,
-                    &stats.credit,
-                ),
-            ))?;
+            Self::write_stats(conn,account_id,next_idx as i32,&stats)?;
 
             Ok(CharacterSummary {
                 index: next_idx as i32,
@@ -593,35 +782,23 @@ impl AccountStore for SqliteAccountStore {
 
     fn delete_character(&self, account_id: &str, index: i32) -> Result<bool, StoreError> {
         self.with_conn(|conn| {
-            Self::map_sql_err(conn.execute(
-                "DELETE FROM character_magics WHERE account_id = ?1 AND idx = ?2",
-                (account_id, &(index as i64)),
+            let tx = Self::map_sql_err(conn.unchecked_transaction())?;
+            let rows = Self::map_sql_err(tx.execute(
+                "DELETE FROM characters WHERE account_id = ?1 AND idx = ?2", (account_id, index),
             ))?;
-            Self::map_sql_err(conn.execute(
-                "DELETE FROM character_positions WHERE account_id = ?1 AND idx = ?2",
-                (account_id, &(index as i64)),
-            ))?;
-            Self::map_sql_err(conn.execute(
-                "DELETE FROM character_binds WHERE account_id = ?1 AND idx = ?2",
-                (account_id, &(index as i64)),
-            ))?;
-            Self::map_sql_err(conn.execute(
-                "DELETE FROM character_stats WHERE account_id = ?1 AND idx = ?2",
-                (account_id, &(index as i64)),
-            ))?;
-            Self::map_sql_err(conn.execute(
-                "DELETE FROM character_items WHERE account_id = ?1 AND idx = ?2",
-                (account_id, &(index as i64)),
-            ))?;
-            Self::map_sql_err(conn.execute(
-                "DELETE FROM character_guilds WHERE account_id = ?1 AND idx = ?2",
-                (account_id, &(index as i64)),
-            ))?;
-            let rows = Self::map_sql_err(conn.execute(
-                "DELETE FROM characters WHERE account_id = ?1 AND idx = ?2",
-                (account_id, &(index as i64)),
-            ))?;
-            Ok(rows > 0)
+            if rows == 0 { return Ok(false); }
+            // The legacy schema references the account, not the composite character key.
+            // Clear every child row in this transaction before an index can be reused.
+            for table in ["character_quests", "character_magics", "character_positions", "character_binds",
+                "character_stats", "character_items", "character_refinements", "character_guilds", "character_mail",
+                "character_friends", "character_hero_state"] {
+                Self::map_sql_err(tx.execute(
+                    &format!("DELETE FROM {table} WHERE account_id = ?1 AND idx = ?2"),
+                    (account_id, index),
+                ))?;
+            }
+            Self::map_sql_err(tx.commit())?;
+            Ok(true)
         })
     }
 
@@ -693,17 +870,7 @@ impl AccountStore for SqliteAccountStore {
         index: i32,
         magics: &[UserMagic],
     ) -> Result<(), StoreError> {
-        let json = serde_json::to_string(magics)
-            .map_err(|e| StoreError::Serde(e.to_string()))?;
-        self.with_conn(|conn| {
-            Self::map_sql_err(conn.execute(
-                "INSERT INTO character_magics (account_id, idx, magics_json)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(account_id, idx) DO UPDATE SET magics_json = excluded.magics_json",
-                (account_id, &index, &json),
-            ))?;
-            Ok(())
-        })
+        self.with_conn(|conn|Self::write_magics(conn,account_id,index,magics))
     }
 
     fn load_character_stats(
@@ -713,7 +880,7 @@ impl AccountStore for SqliteAccountStore {
     ) -> Result<Option<CharacterStats>, StoreError> {
         self.with_conn(|conn| {
             let mut stmt = Self::map_sql_err(conn.prepare(
-                "SELECT hp, mp, experience, gold, credit FROM character_stats WHERE account_id = ?1 AND idx = ?2 LIMIT 1",
+                "SELECT hp, mp, experience, gold, credit, pk_points FROM character_stats WHERE account_id = ?1 AND idx = ?2 LIMIT 1",
             ))?;
             let mut rows = Self::map_sql_err(stmt.query((account_id, index)))?;
             if let Some(row) = Self::map_sql_err(rows.next())? {
@@ -723,6 +890,7 @@ impl AccountStore for SqliteAccountStore {
                 let gold: i64 = Self::map_sql_err(row.get(3))?;
                 let credit: i64 = Self::map_sql_err(row.get(4))?;
                 Ok(Some(CharacterStats {
+                    pk_points: Self::map_sql_err(row.get::<_,i32>(5))?.max(0),
                     hp,
                     mp,
                     experience,
@@ -741,28 +909,7 @@ impl AccountStore for SqliteAccountStore {
         index: i32,
         stats: &CharacterStats,
     ) -> Result<(), StoreError> {
-        self.with_conn(|conn| {
-            Self::map_sql_err(conn.execute(
-                "INSERT INTO character_stats (account_id, idx, hp, mp, experience, gold, credit)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(account_id, idx) DO UPDATE SET
-                     hp = excluded.hp,
-                     mp = excluded.mp,
-                     experience = excluded.experience,
-                     gold = excluded.gold,
-                     credit = excluded.credit",
-                (
-                    account_id,
-                    &index,
-                    &stats.hp,
-                    &stats.mp,
-                    &stats.experience,
-                    &stats.gold,
-                    &stats.credit,
-                ),
-            ))?;
-            Ok(())
-        })
+        self.with_conn(|conn|Self::write_stats(conn,account_id,index,stats))
     }
 
     fn load_character_position(
@@ -798,26 +945,7 @@ impl AccountStore for SqliteAccountStore {
         index: i32,
         pos: &CharacterPosition,
     ) -> Result<(), StoreError> {
-        self.with_conn(|conn| {
-            Self::map_sql_err(conn.execute(
-                "INSERT INTO character_positions (account_id, idx, map_index, x, y, direction)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(account_id, idx) DO UPDATE SET
-                     map_index = excluded.map_index,
-                     x = excluded.x,
-                     y = excluded.y,
-                     direction = excluded.direction",
-                (
-                    account_id,
-                    &index,
-                    &pos.map_index,
-                    &pos.x,
-                    &pos.y,
-                    &(pos.direction as i64),
-                ),
-            ))?;
-            Ok(())
-        })
+        self.with_conn(|conn|Self::write_position(conn,account_id,index,pos))
     }
 
     fn load_character_bind(
@@ -922,27 +1050,7 @@ impl AccountStore for SqliteAccountStore {
         equipment: &Equipment,
         refine_slots: &[Option<UserItemData>],
     ) -> Result<(), StoreError> {
-        let stored = StoredItems {
-            inventory: encode_item_slots(&inventory.slots)
-                .map_err(StoreError::Io)?,
-            equipment: encode_item_slots(&equipment.slots)
-                .map_err(StoreError::Io)?,
-            refine_slots: encode_item_slots(refine_slots)
-                .map_err(StoreError::Io)?,
-        };
-
-        let json = serde_json::to_string(&stored)
-            .map_err(|e| StoreError::Serde(e.to_string()))?;
-
-        self.with_conn(|conn| {
-            Self::map_sql_err(conn.execute(
-                "INSERT INTO character_items (account_id, idx, items_json)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(account_id, idx) DO UPDATE SET items_json = excluded.items_json",
-                (account_id, &index, &json),
-            ))?;
-            Ok(())
-        })
+        self.with_conn(|conn|Self::write_items(conn,account_id,index,inventory,equipment,refine_slots))
     }
 
     fn load_character_guild(
@@ -1260,6 +1368,7 @@ impl AccountStore for SqliteAccountStore {
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 enum SaveTask {
+    FlushCharacter(CharKey, Sender<Result<(), StoreError>>),
     CharacterStats {
         account_id: String,
         idx: i32,
@@ -1344,11 +1453,19 @@ struct PendingGuild {
 type CharKey = (String, i32);
 
 fn apply_save_task(
+    store: &SqliteAccountStore,
     task: SaveTask,
     chars: &mut HashMap<CharKey, PendingCharacter>,
     guilds: &mut HashMap<i32, PendingGuild>,
 ) {
     match task {
+        SaveTask::FlushCharacter(key, reply) => {
+            let result = chars.get(&key).map_or(Ok(()), |p| p.save(store, &key));
+            if result.is_ok() {
+                chars.remove(&key);
+            }
+            let _ = reply.send(result);
+        }
         SaveTask::CharacterStats { account_id, idx, stats } => {
             let entry = chars.entry((account_id, idx)).or_default();
             entry.stats = Some(stats);
@@ -1411,75 +1528,50 @@ fn apply_save_task(
     }
 }
 
+impl PendingCharacter {
+    fn save(&self, store: &SqliteAccountStore, (id, idx): &CharKey) -> Result<(), StoreError> {
+        let idx = *idx;
+        if let Some(stats) = &self.stats { store.save_character_stats(id, idx, stats)?; }
+        if let Some(level) = self.level { store.update_character_level(id, idx, level)?; }
+        if let Some((inv, eq, refine)) = &self.items {
+            store.save_character_items(id, idx, inv, eq, refine)?;
+        }
+        if let Some(pos) = &self.position { store.save_character_position(id, idx, pos)?; }
+        if let Some(pos) = &self.bind { store.save_character_bind(id, idx, pos)?; }
+        if let Some(magics) = &self.magics { store.save_character_magics(id, idx, magics)?; }
+        if let Some((name, rank)) = &self.guild { store.save_character_guild(id, idx, name, *rank)?; }
+        if let Some(mail) = &self.mail { store.save_character_mail(id, idx, mail)?; }
+        if let Some(friends) = &self.friends { store.save_character_friends(id, idx, friends)?; }
+        if let Some(hero) = &self.hero_state { store.save_character_hero_state(id, idx, hero)?; }
+        Ok(())
+    }
+}
+
 fn flush_pending(
-    db_path: &PathBuf,
+    store: &SqliteAccountStore,
     chars: &mut HashMap<CharKey, PendingCharacter>,
     guilds: &mut HashMap<i32, PendingGuild>,
 ) {
-    if chars.is_empty() && guilds.is_empty() {
-        return;
-    }
-
-    let store = match SqliteAccountStore::open(db_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("[db] AsyncAccountStore: failed to open sqlite for flush: {:?}", e);
-            return;
+    // 保留写入失败的更新，下一轮重试。使用已经初始化的存储，避免每轮重建表。
+    chars.retain(|key, pending| {
+        if let Err(error) = pending.save(store, key) {
+            eprintln!("[db] character flush failed: {error:?}");
+            return true;
         }
-    };
-
-    for ((account_id, idx), pending) in chars.drain() {
-        if let Some(stats) = pending.stats {
-            let _ = AccountStore::save_character_stats(&store, &account_id, idx, &stats);
-        }
-
-        if let Some(level) = pending.level {
-            let _ = AccountStore::update_character_level(&store, &account_id, idx, level);
-        }
-
-        if let Some((inventory, equipment, refine_slots)) = pending.items {
-            let _ = AccountStore::save_character_items(&store, &account_id, idx, &inventory, &equipment, &refine_slots);
-        }
-
-        if let Some(pos) = pending.position {
-            let _ = AccountStore::save_character_position(&store, &account_id, idx, &pos);
-        }
-
-        if let Some(pos) = pending.bind {
-            let _ = AccountStore::save_character_bind(&store, &account_id, idx, &pos);
-        }
-
-        if let Some(magics) = pending.magics {
-            let _ = AccountStore::save_character_magics(&store, &account_id, idx, &magics);
-        }
-
-        if let Some((guild_name, rank_index)) = pending.guild {
-            let _ = AccountStore::save_character_guild(&store, &account_id, idx, &guild_name, rank_index);
-        }
-
-        if let Some(mails) = pending.mail {
-            let _ = AccountStore::save_character_mail(&store, &account_id, idx, &mails);
-        }
-
-        if let Some(friends) = pending.friends {
-            let _ = AccountStore::save_character_friends(&store, &account_id, idx, &friends);
-        }
-
-        if let Some(hero_state) = pending.hero_state {
-            let _ = AccountStore::save_character_hero_state(&store, &account_id, idx, &hero_state);
-        }
-    }
+        false
+    });
 
     for (id, pending) in guilds.drain() {
         if pending.delete {
-            let _ = AccountStore::delete_guild(&store, id);
+            let _ = AccountStore::delete_guild(store, id);
         } else if let Some(guild) = pending.guild {
-            let _ = AccountStore::save_guild(&store, &guild);
+            let _ = AccountStore::save_guild(store, &guild);
         }
     }
 }
 
 fn run_async_worker(db_path: PathBuf, rx: mpsc::Receiver<SaveTask>, flush_interval: Duration) {
+    let store = SqliteAccountStore { path: db_path };
     let mut chars: HashMap<CharKey, PendingCharacter> = HashMap::new();
     let mut guilds: HashMap<i32, PendingGuild> = HashMap::new();
     let mut last_flush = Instant::now();
@@ -1491,19 +1583,19 @@ fn run_async_worker(db_path: PathBuf, rx: mpsc::Receiver<SaveTask>, flush_interv
 
         match rx.recv_timeout(timeout) {
             Ok(task) => {
-                apply_save_task(task, &mut chars, &mut guilds);
+                apply_save_task(&store, task, &mut chars, &mut guilds);
 
                 if last_flush.elapsed() >= flush_interval {
-                    flush_pending(&db_path, &mut chars, &mut guilds);
+                    flush_pending(&store, &mut chars, &mut guilds);
                     last_flush = Instant::now();
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                flush_pending(&db_path, &mut chars, &mut guilds);
+                flush_pending(&store, &mut chars, &mut guilds);
                 last_flush = Instant::now();
             }
             Err(RecvTimeoutError::Disconnected) => {
-                flush_pending(&db_path, &mut chars, &mut guilds);
+                flush_pending(&store, &mut chars, &mut guilds);
                 break;
             }
         }
@@ -1543,6 +1635,30 @@ impl AsyncAccountStore {
 }
 
 impl AccountStore for AsyncAccountStore {
+    fn load_refinement(&self,account:&str,index:i32)->Result<Option<Refinement>,StoreError>{
+        self.sync_store().load_refinement(account,index)
+    }
+    fn load_quest_journal(&self, account:&str, index:i32)->Result<QuestJournal,StoreError>{
+        self.sync_store().load_quest_journal(account,index)
+    }
+
+    fn save_progress(&self, assets:&CharacterAssets, level:u16, journal:&QuestJournal)->Result<(),StoreError>{
+        self.flush_character(&assets.account,assets.index)?;
+        self.sync_store().save_progress(assets,level,journal)
+    }
+
+    fn save_trade(&self,changes:&[CharacterAssets;2])->Result<(),StoreError>{
+        for change in changes{self.flush_character(&change.account,change.index)?;}
+        self.sync_store().save_trade(changes)
+    }
+
+    fn flush_character(&self, id: &str, index: i32) -> Result<(), StoreError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx.send(SaveTask::FlushCharacter((id.to_owned(), index), reply))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "database worker offline"))?;
+        rx.recv().map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "database flush interrupted"))?
+    }
+
     fn account_exists(&self, id: &str) -> Result<bool, StoreError> {
         let inner = self.sync_store();
         AccountStore::account_exists(&inner, id)
@@ -1600,6 +1716,7 @@ impl AccountStore for AsyncAccountStore {
 
     fn delete_character(&self, account_id: &str, index: i32) -> Result<bool, StoreError> {
         let inner = self.sync_store();
+        self.flush_character(account_id, index)?;
         AccountStore::delete_character(&inner, account_id, index)
     }
 

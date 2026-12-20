@@ -9,6 +9,62 @@ use crate::io::{
 use crate::login::ServerPacketId;
 use crate::packet::RawPacket;
 
+/// Shared/Data/ClientData.cs, ClientMagic.Save. An array has a count but
+/// individual entries have no length prefix beyond the UTF-8 name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientMagic {
+    pub name: String,
+    pub spell: u8,
+    pub base_cost: u8,
+    pub level_cost: u8,
+    pub icon: u8,
+    pub levels: [u8; 3],
+    pub needs: [u16; 3],
+    pub level: u8,
+    pub key: u8,
+    pub experience: u16,
+    pub delay: i64,
+    pub range: u8,
+    pub cast_time: i64,
+}
+
+impl ClientMagic {
+    pub fn decode(reader: &mut impl Read) -> io::Result<Self> {
+        let name = crate::io::read_string(reader)?;
+        let mut header = [0; 7];
+        reader.read_exact(&mut header)?;
+        let [spell, base_cost, level_cost, icon, l1, l2, l3] = header;
+        let needs = [read_u16_le(reader)?, read_u16_le(reader)?, read_u16_le(reader)?];
+        let mut learned = [0; 2];
+        reader.read_exact(&mut learned)?;
+        let experience = read_u16_le(reader)?;
+        let delay = read_i64_le(reader)?;
+        let mut range = [0];
+        reader.read_exact(&mut range)?;
+        Ok(Self {
+            name, spell, base_cost, level_cost, icon, levels: [l1, l2, l3], needs,
+            level: learned[0], key: learned[1], experience, delay, range: range[0],
+            cast_time: read_i64_le(reader)?,
+        })
+    }
+
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut buf = Vec::with_capacity(self.name.len() + 36);
+        crate::io::write_string(&mut buf, &self.name)?;
+        buf.extend([self.spell, self.base_cost, self.level_cost, self.icon]);
+        buf.extend(self.levels);
+        for amount in self.needs {
+            write_u16_le(&mut buf, amount)?;
+        }
+        buf.extend([self.level, self.key]);
+        write_u16_le(&mut buf, self.experience)?;
+        write_i64_le(&mut buf, self.delay)?;
+        buf.push(self.range);
+        write_i64_le(&mut buf, self.cast_time)?;
+        Ok(buf)
+    }
+}
+
 /// Raw bytes representing ClientMagic.Save(writer) followed by Hero bool.
 #[derive(Clone, Debug)]
 pub struct SNewMagic {
@@ -548,6 +604,38 @@ impl SObjectRangeAttack {
     }
 }
 
+/// Shared/Data/ClientData.cs ClientBuff。剩余时间的单位是毫秒。
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct ClientBuff {
+    pub kind:u8,
+    pub visible:bool,
+    pub owner:u32,
+    pub remaining_ms:i64,
+    pub infinite:bool,
+    pub paused:bool,
+    pub stats:crate::item_types::StatsMap,
+    pub values:Vec<i32>,
+}
+
+impl ClientBuff {
+    pub fn decode(mut payload:&[u8])->io::Result<Self>{
+        let mut kind=[0u8];
+        payload.read_exact(&mut kind)?;
+        let visible=read_bool(&mut payload)?;
+        let owner=read_u32_le(&mut payload)?;
+        let remaining_ms=read_i64_le(&mut payload)?;
+        let infinite=read_bool(&mut payload)?;
+        let paused=read_bool(&mut payload)?;
+        let stats=crate::item_types::StatsMap::decode(&mut payload)?;
+        let count=read_i32_le(&mut payload)?;
+        if count<0 || (count as usize).checked_mul(4)!=Some(payload.len()){
+            return Err(io::Error::new(io::ErrorKind::InvalidData,"ClientBuff.Values 长度错误"));
+        }
+        let values=(0..count).map(|_|read_i32_le(&mut payload)).collect::<io::Result<_>>()?;
+        Ok(Self{kind:kind[0],visible,owner,remaining_ms,infinite,paused,stats,values})
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SAddBuff {
     /// Raw bytes representing ClientBuff.Save(writer) payload.
@@ -961,5 +1049,24 @@ mod tests {
         let decoded = SObjectHidden::decode(&raw.payload).expect("decode SObjectHidden");
         assert_eq!(decoded.object_id, p.object_id);
         assert_eq!(decoded.hidden, p.hidden);
+    }
+}
+
+#[cfg(test)]
+mod buff_layout {
+    use super::*;
+
+    #[test]
+    fn client_buff_fields_and_declared_lengths_match_csharp(){
+        let mut raw=vec![24,1,7,0,0,0, 0xe8,3,0,0,0,0,0,0, 0,0, 1,0,0,0, 9,50,0,0,0, 1,0,0,0, 255,255,255,255];
+        let buff=ClientBuff::decode(&raw).unwrap();
+        assert_eq!((buff.owner,buff.kind,buff.remaining_ms),(7,24,1000));
+        assert_eq!(buff.stats.entries,[(9,50)]);
+        assert_eq!(buff.values,[-1]);
+        for size in 0..raw.len(){assert!(ClientBuff::decode(&raw[..size]).is_err());}
+        raw[25..29].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert!(ClientBuff::decode(&raw).is_err());
+        raw[16..20].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert!(ClientBuff::decode(&raw).is_err());
     }
 }

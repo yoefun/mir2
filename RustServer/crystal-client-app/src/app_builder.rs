@@ -1,57 +1,51 @@
-//! App 构建器
-
+use super::{shutdown_systems, startup_systems, ClientPlugins, RuntimeConfig};
 use bevy::prelude::*;
-use super::plugins::ClientPlugins;
-use super::resources::RuntimeConfig;
-use super::startup::startup_systems;
-use super::shutdown::shutdown_systems;
+use crystal_client_scene::{ClientOptions, ScenePlugin};
 
-/// 构建基础客户端 App
-///
-/// 返回一个配置了默认插件和基础系统的 App。
-/// 调用者可以在此基础上添加自己的插件、资源和系统。
-///
-/// # Returns
-///
-/// 配置好的 Bevy App
-pub fn build_app() -> App {
+fn base() -> App {
     let mut app = App::new();
-
-    // 添加默认插件（窗口、渲染、输入等）
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "Crystal M2".to_string(),
-            resolution: (1024.0, 768.0).into(),
-            resizable: false,
-            ..default()
-        }),
-        ..default()
-    }));
-
-    // 添加客户端插件
-    app.add_plugins(ClientPlugins::default());
-
-    // 添加启动系统
-    app.add_systems(Startup, startup_systems);
-
-    // 添加关闭系统
-    app.add_systems(Update, shutdown_systems);
-
+    app.insert_resource(ClearColor(Color::srgb_u8(13, 12, 10)))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "热血传奇 · 1.76 重装上阵".into(),
+                        resolution: (1024., 768.).into(),
+                        resizable: false,
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(ImagePlugin::default_nearest()),
+        )
+        .add_plugins(ClientPlugins)
+        .add_systems(Startup, startup_systems);
     app
 }
 
-/// 构建带运行时配置的客户端 App
-///
-/// # Arguments
-///
-/// * `cfg` - 运行时配置
-///
-/// # Returns
-///
-/// 配置好的 Bevy App
+/// 调试控制台独立启动，避免同时创建正式客户端的 UI 和连接。
+pub fn build_app() -> App {
+    let mut app = base();
+    app.add_systems(Update, shutdown_systems);
+    app
+}
+
+pub fn build_classic_app(options: ClientOptions) -> App {
+    let mut app = base();
+    app.insert_resource(options).add_plugins(ScenePlugin);
+    app
+}
+
 pub fn build_app_with_config(cfg: RuntimeConfig) -> App {
-    let mut app = build_app();
+    let mut app = build_classic_app(ClientOptions {
+        data_dir: ClientOptions::default_data(),
+        server_addr: cfg.server_addr.clone(),
+        account: cfg.account.clone(),
+        password: cfg.password.clone(),
+        start: cfg.start,
+        map_dir: None,
+        font_path: None,
+    });
     app.insert_resource(cfg);
     app
 }
-

@@ -4,6 +4,18 @@ use crystal_shared_proto::item_types::{AwakeData, ItemInfoData, StatsMap, UserIt
 pub const INVENTORY_SIZE: usize = 46;
 pub const EQUIPMENT_SIZE: usize = 14;
 pub const QUEST_INVENTORY_SIZE: usize = 40;
+pub const TRADE_SIZE:usize=10;
+
+/// 同一进程中连续创建的实例共享单调序列。旧档、移交和整组掉落保留原有编号。
+pub fn next_item_id()->u64 {
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_nanos() as u64;
+    let previous=NEXT.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|old|
+        Some(stamp.max(old.saturating_add(1)))).expect("编号更新总是返回新值");
+    stamp.max(previous.saturating_add(1))
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Inventory {

@@ -1,9 +1,4 @@
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CellAttribute {
-    Walk,
-    HighWall,
-    LowWall,
-}
+pub use crystal_game_model::terrain::CellAttribute;
 
 #[derive(Clone, Debug)]
 pub struct MapCell {
@@ -84,6 +79,23 @@ impl Map {
     }
 
     #[inline]
+    pub fn valid_point(&self, x: i32, y: i32) -> bool {
+        matches!((u16::try_from(x), u16::try_from(y)), (Ok(x), Ok(y)) if self.is_walkable(x, y))
+    }
+
+    /// 优先使用出生点中心。只有中心被墙占用时才遍历可行走格。
+    pub fn start_point(&self) -> Option<(i32, i32)> {
+        let zone = self.info.safe_zones.iter().find(|zone| zone.start_point)
+            .or_else(|| self.info.safe_zones.first())?;
+        let (x, y) = (zone.location_x, zone.location_y);
+        if self.valid_point(x, y) {
+            return Some((x, y));
+        }
+        self.walkable_cells.iter().copied().min_by_key(|&(cx, cy)| {
+            u64::from(x.abs_diff(i32::from(cx))) + u64::from(y.abs_diff(i32::from(cy)))
+        }).map(|(cx, cy)| (i32::from(cx), i32::from(cy)))
+    }
+
     pub fn can_move(&self, from_x: u16, from_y: u16, to_x: u16, to_y: u16) -> bool {
         let _ = (from_x, from_y);
         self.is_walkable(to_x, to_y)

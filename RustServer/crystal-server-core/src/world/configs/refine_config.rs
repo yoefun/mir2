@@ -71,7 +71,7 @@ pub fn refine_config() -> &'static RefineConfig {
     &REFINE_CONFIG
 }
 
-fn load_refine_config(path: &Path) -> RefineConfig {
+pub(crate) fn load_refine_config(path: &Path) -> RefineConfig {
     let mut cfg = RefineConfig::default();
 
     let text = match content::read_to_string(path) {

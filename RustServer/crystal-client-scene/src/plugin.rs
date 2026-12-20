@@ -1,62 +1,51 @@
-//! 场景系统插件
-
+use super::{
+    audio, front,
+    game::{self, actors, hud, spells, terrain},
+    layout, link, ClientOptions, SceneState,
+};
 use bevy::prelude::*;
-use super::state::SceneState;
-use super::transitions::{handle_scene_transitions, on_scene_enter, on_scene_exit, SceneTransition};
 
-/// 场景系统插件
-///
-/// 管理场景状态和场景切换
 pub struct ScenePlugin;
-
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        // 初始化场景状态
-        app.init_state::<SceneState>();
-        
-        // 注册事件
-        app.add_event::<SceneTransition>();
-        
-        // 添加场景切换系统
-        app.add_systems(
-            Update,
-            handle_scene_transitions,
-        );
-        
-        // 添加场景进入/退出系统
-        app.add_systems(
-            OnEnter(SceneState::Launcher),
-            on_scene_enter,
-        );
-        app.add_systems(
-            OnEnter(SceneState::Login),
-            on_scene_enter,
-        );
-        app.add_systems(
-            OnEnter(SceneState::Select),
-            on_scene_enter,
-        );
-        app.add_systems(
-            OnEnter(SceneState::Game),
-            on_scene_enter,
-        );
-        
-        app.add_systems(
-            OnExit(SceneState::Launcher),
-            on_scene_exit,
-        );
-        app.add_systems(
-            OnExit(SceneState::Login),
-            on_scene_exit,
-        );
-        app.add_systems(
-            OnExit(SceneState::Select),
-            on_scene_exit,
-        );
-        app.add_systems(
-            OnExit(SceneState::Game),
-            on_scene_exit,
-        );
+        app.init_resource::<ClientOptions>()
+            .init_resource::<link::Link>()
+            .init_resource::<front::Front>()
+            .init_resource::<terrain::View>()
+            .init_resource::<actors::Roster>()
+            .init_state::<SceneState>()
+            .enable_state_scoped_entities::<SceneState>()
+            .add_event::<front::Click>()
+            .add_systems(Startup, (layout::setup, link::start, audio::setup))
+            .add_systems(OnEnter(SceneState::Login), front::login)
+            .add_systems(OnEnter(SceneState::Select), front::select)
+            .add_systems(OnEnter(SceneState::Game), front::game)
+            .add_systems(OnExit(SceneState::Game), (terrain::reset, actors::reset))
+            .add_systems(
+                Update,
+                (
+                    (link::pump, layout::collect),
+                    terrain::load.run_if(in_state(SceneState::Game)),
+                    (front::text_input, layout::click),
+                    front::keyboard,
+                    game::input.run_if(in_state(SceneState::Game)),
+                    front::act,
+                    link::sync_scene,
+                    game::advance.run_if(in_state(SceneState::Game)),
+                    (layout::draw, audio::play),
+                    (layout::art, layout::labels),
+                    (
+                        (terrain::scroll, actors::sync, spells::emit),
+                        actors::animate,
+                        spells::animate,
+                        terrain::paint,
+                        hud::update,
+                        actors::damage,
+                    )
+                        .chain()
+                        .run_if(in_state(SceneState::Game)),
+                )
+                    .chain(),
+            );
     }
 }
-

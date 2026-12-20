@@ -1,21 +1,18 @@
-//! Crystal Client 场景系统
-//!
-//! 本 crate 负责场景状态管理和场景切换，包括：
-//! - 场景状态机
-//! - 场景切换逻辑
-//! - 登录/选角/游戏场景
-//! - 对话框系统
-
+//! 客户端 Bevy 适配层。协议、动作校验、寻路和快照独立于渲染与输入。
+mod audio;
+mod dialogs;
+mod front;
+mod game;
+mod layout;
+mod link;
+mod login;
+mod options;
 mod plugin;
+mod select;
 mod state;
-mod transitions;
+#[cfg(test)]
+mod tests;
 
+pub use options::ClientOptions;
 pub use plugin::ScenePlugin;
 pub use state::SceneState;
-
-// 场景模块
-pub mod login;
-pub mod select;
-pub mod game;
-pub mod dialogs;
-

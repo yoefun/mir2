@@ -1,9 +1,13 @@
 use rand::thread_rng;
 
-pub mod warrior;
-pub mod wizard;
-pub mod assassin;
-pub mod taoist;
+// pub mod warrior; // 原版含十字半月、狮子吼等扩展，经典剑术和冲撞见 combat。
+// pub mod wizard; // 扩展版法术保留原始实现，经典法术由 area 和 combat 处理。
+// pub mod assassin; // 刺客未开放。
+// pub mod taoist; // 原版含回生术、圣兽等扩展入口。经典道术在 aid、support 中统一延时结算。
+mod aid;
+mod area;
+mod casting;
+pub(crate) mod support;
 
 use crate::stats::{Stat, Stats};
 use crate::world::magic::magic_damage;
@@ -79,32 +83,12 @@ pub fn hemorrhage_level_for_player(player: &PlayerState) -> Option<u8> {
         .map(|m| m.level)
 }
 
-/// Return true if the given Job is allowed to learn/use the specified spell
-/// based on the class ranges used by the original C# server.
+/// Combat, books and GM grants use the same 1.76 allowlist.
 pub fn job_owns_spell(job: Job, spell: u8) -> bool {
-    match job {
-        // Warrior spells: 1..=17
-        Job::Warrior => (1..=17).contains(&spell),
-        // Wizard spells: 31..=55
-        Job::Wizard => (31..=55).contains(&spell),
-        // Taoist spells: 61..=86
-        Job::Taoist => (61..=86).contains(&spell),
-        // Assassin spells: 91..=107
-        Job::Assassin => (91..=107).contains(&spell),
-        // Archer spells: 121..=141
-        Job::Archer => (121..=141).contains(&spell),
-    }
+    class_owns_spell(job.as_u8(), spell)
 }
 
-/// Convenience helper that mirrors the C# class id mapping used by the
-/// legacy server and GM commands: 0=Warrior,1=Wizard,2=Taoist,3=Assassin,4=Archer.
-pub fn class_owns_spell(class_id: u8, spell: u8) -> bool {
-    if let Some(job) = Job::from_u8(class_id) {
-        job_owns_spell(job, spell)
-    } else {
-        false
-    }
-}
+pub use crystal_game_model::classic::owns_skill as class_owns_spell;
 
 /// Return true if this spell should be treated as a pure magic attack that
 /// does not rely on the physical melee damage helper for its base damage.
@@ -214,7 +198,10 @@ pub fn compute_magic_mana_cost<P: WorldProvider>(
     let mut cost: i32 = info.base_cost as i32 + level as i32 * info.level_cost as i32;
 
     if let Some(spell_enum) = Spell::from_u8(spell) {
-        if matches!(spell_enum, Spell::Teleport | Spell::Blink | Spell::StormEscape) {
+        if matches!(
+            spell_enum,
+            Spell::Teleport | Spell::Blink | Spell::StormEscape
+        ) {
             let tele_penalty = stats.get(Stat::TeleportManaPenaltyPercent);
             if tele_penalty > 0 {
                 cost += (cost * tele_penalty) / 100;
@@ -309,7 +296,7 @@ pub fn apply_fatal_sword_and_undead<P: WorldProvider>(
 pub fn direction_from_point(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> u8 {
     let dx = to_x - from_x;
     let dy = to_y - from_y;
-    
+
     if dx == 0 && dy < 0 {
         0 // North
     } else if dx > 0 && dy < 0 {

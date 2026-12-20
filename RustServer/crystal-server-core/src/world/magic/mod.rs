@@ -2,7 +2,7 @@ use std::io;
 
 use rand::{thread_rng, Rng};
 use serde::{Deserialize, Serialize};
-use crystal_shared_proto::io::{write_i64_le, write_string, write_u16_le};
+use crystal_shared_proto::magic::ClientMagic;
 
 #[derive(Clone, Debug)]
 pub struct MagicInfo {
@@ -147,46 +147,22 @@ pub fn encode_client_magic_bytes(
     magic: &UserMagic,
     now: i64,
 ) -> io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-
-    // Name
-    write_string(&mut buf, &info.name)?;
-
-    // Spell
-    buf.push(magic.spell);
-
-    // BaseCost, LevelCost, Icon
-    buf.push(info.base_cost);
-    buf.push(info.level_cost);
-    buf.push(info.icon);
-
-    // Level1, Level2, Level3
-    buf.push(info.level1);
-    buf.push(info.level2);
-    buf.push(info.level3);
-
-    // Need1, Need2, Need3
-    write_u16_le(&mut buf, info.need1)?;
-    write_u16_le(&mut buf, info.need2)?;
-    write_u16_le(&mut buf, info.need3)?;
-
-    // Level, Key, Experience
-    buf.push(magic.level);
-    buf.push(magic.key);
-    write_u16_le(&mut buf, magic.experience)?;
-
-    // Delay = Info.DelayBase - (Level * Info.DelayReduction)
-    let delay: i64 = info.delay_base as i64 - (magic.level as i64 * info.delay_reduction as i64);
-    write_i64_le(&mut buf, delay)?;
-
-    // Range
-    buf.push(info.range);
-
-    // CastTime offset = CastTime - Envir.Time
-    let cast_time_offset: i64 = magic.cast_time - now;
-    write_i64_le(&mut buf, cast_time_offset)?;
-
-    Ok(buf)
+    ClientMagic {
+        name: crystal_game_model::classic::skill(info.spell)
+            .map_or(info.name.as_str(), |s| s.name).to_owned(),
+        spell: magic.spell,
+        base_cost: info.base_cost,
+        level_cost: info.level_cost,
+        icon: info.icon,
+        levels: [info.level1, info.level2, info.level3],
+        needs: [info.need1, info.need2, info.need3],
+        level: magic.level,
+        key: magic.key,
+        experience: magic.experience,
+        delay: i64::from(info.delay_base) - i64::from(magic.level) * i64::from(info.delay_reduction),
+        range: info.range,
+        cast_time: magic.cast_time.saturating_sub(now),
+    }.encode()
 }
 
 /// Increment experience for a learned magic and potentially increase its

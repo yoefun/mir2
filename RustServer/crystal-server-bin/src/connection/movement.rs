@@ -34,24 +34,18 @@ use crystal_shared_proto::magic::{
 use crystal_shared_proto::scene::{
     SObjectAttack,
     SObjectRun,
-    SObjectStruck,
     SObjectTurn,
     SObjectTurnWalkRun,
     SObjectWalk,
     SPushed,
-    SObjectPushed,
     SUserDash,
     SObjectDash,
     SUserDashFail,
     SObjectDashFail,
-    SDamageIndicator,
     SObjectHealth,
     SGainExperience,
     SGainedGold,
     SGainedItem,
-    SObjectDied,
-    SObjectItem,
-    SObjectGold,
     SObjectRemove,
     SRevived,
     SObjectRevived,
@@ -114,6 +108,18 @@ impl LoginConnection {
         }
     }
 
+    fn send_vitals(&mut self, sid: u32, hp: i32, mp: i32, out: &mut Vec<Vec<u8>>) {
+        if let Ok(raw) = (SHealthChanged { hp, mp }).encode() {
+            if sid == self.session_id {
+                if let Some(stats) = &mut self.current_stats {stats.hp = hp; stats.mp = mp;}
+                out.push(Self::encode_raw(raw));
+            } else {
+                self.outboxes.lock().unwrap().entry(sid).or_default()
+                    .personal(world::WorldEvent::PlayerVitalsChanged{session_id:sid,hp,mp});
+            }
+        }
+    }
+
     pub(crate) fn enqueue_for_viewers(&self, map_index: i32, x: i32, y: i32, raw: Vec<u8>) {
         let viewers = {
             let world = self.world.lock().unwrap();
@@ -138,6 +144,7 @@ impl LoginConnection {
         }
 
         let mode = msg.mode;
+        if mode>5{return;}
         let mut world = self.world.lock().unwrap();
         world.set_player_attack_mode(self.session_id, mode);
         drop(world);
@@ -160,6 +167,7 @@ impl LoginConnection {
         }
 
         let mode = msg.mode;
+        if mode>3{return;}
         let mut world = self.world.lock().unwrap();
         world.set_player_pet_mode(self.session_id, mode);
         drop(world);
@@ -238,6 +246,7 @@ impl LoginConnection {
 
         let old_x = self.current_x;
         let old_y = self.current_y;
+        let old_map = self.current_map_index;
 
         let events = {
             let mut world = self.world.lock().unwrap();
@@ -249,7 +258,7 @@ impl LoginConnection {
 
         let _ = self.handle_world_events(events, out);
 
-        if self.current_x == old_x && self.current_y == old_y {
+        if self.current_map_index != old_map || (self.current_x == old_x && self.current_y == old_y) {
             return;
         }
 
@@ -300,6 +309,7 @@ impl LoginConnection {
 
         let old_x = self.current_x;
         let old_y = self.current_y;
+        let old_map = self.current_map_index;
 
         let events = {
             let mut world = self.world.lock().unwrap();
@@ -311,7 +321,7 @@ impl LoginConnection {
 
         let _ = self.handle_world_events(events, out);
 
-        if self.current_x == old_x && self.current_y == old_y {
+        if self.current_map_index != old_map || (self.current_x == old_x && self.current_y == old_y) {
             return;
         }
 
@@ -365,8 +375,19 @@ impl LoginConnection {
         out: &mut Vec<Vec<u8>>,
     ) -> bool {
         let mut map_changed = false;
+        let mut ground_changed=false;
 
         for event in events {
+            match &event {
+                world::WorldEvent::ReputationChanged{session_id,..}|world::WorldEvent::DurabilityChanged{session_id,..}
+                |world::WorldEvent::AddBuff{session_id,..}|world::WorldEvent::RemoveBuff{session_id,..}
+                |world::WorldEvent::PauseBuff{session_id,..}|world::WorldEvent::PartySystemMessage{session_id,..}
+                |world::WorldEvent::SpellToggle{session_id,..} if *session_id!=self.session_id=>{
+                    self.outboxes.lock().unwrap().entry(*session_id).or_default().personal(event);
+                    continue;
+                }
+                _=>{}
+            }
             match event {
                 world::WorldEvent::UserLocation {
                     session_id,
@@ -484,77 +505,18 @@ impl LoginConnection {
                         self.enqueue_for_viewers(map_index, x, y, bytes);
                     }
                 }
-                world::WorldEvent::PlayerPushed {
-                    session_id,
-                    map_index,
-                    x,
-                    y,
-                    direction,
-                } => {
-                    debug!(
-                        "world_event: PlayerPushed -> local_sid={} pushed_sid={} map={} pos=({}, {}) dir={}",
-                        self.session_id,
-                        session_id,
-                        map_index,
-                        x,
-                        y,
-                        direction
-                    );
-                    if session_id == self.session_id {
-                        self.current_map_index = map_index;
-                        self.current_x = x;
-                        self.current_y = y;
-                        self.direction = direction;
-
-                        let pkt = SPushed {
-                            location_x: x,
-                            location_y: y,
-                            direction,
-                        };
-                        if let Ok(raw) = pkt.encode() {
-                            out.push(Self::encode_raw(raw));
-                        }
+                world::WorldEvent::PlayerPushed {session_id,map_index,x,y,direction} if session_id==self.session_id=>{
+                    self.current_map_index=map_index;
+                    self.current_x=x;
+                    self.current_y=y;
+                    self.direction=direction;
+                    self.pending_moves.clear();
+                    self.close_forge_page(out);
+                    self.clear_npc();
+                    if let Ok(raw)=(SPushed{location_x:x,location_y:y,direction}).encode(){
+                        out.push(Self::encode_raw(raw));
                     }
-
-                    let base = SObjectTurnWalkRun {
-                        object_id: session_id,
-                        location_x: x,
-                        location_y: y,
-                        direction,
-                    };
-                    let pkt = SObjectPushed(base);
-                    if let Ok(raw) = pkt.encode() {
-                        let bytes = Self::encode_raw(raw);
-                        self.enqueue_for_viewers(map_index, x, y, bytes);
-                    }
-                }
-                world::WorldEvent::ObjectPushed {
-                    object_id,
-                    map_index,
-                    x,
-                    y,
-                    direction,
-                } => {
-                    debug!(
-                        "world_event: ObjectPushed -> local_sid={} object_id={} map={} pos=({}, {}) dir={}",
-                        self.session_id,
-                        object_id,
-                        map_index,
-                        x,
-                        y,
-                        direction
-                    );
-                    let base = SObjectTurnWalkRun {
-                        object_id: object_id as u32,
-                        location_x: x,
-                        location_y: y,
-                        direction,
-                    };
-                    let pkt = SObjectPushed(base);
-                    if let Ok(raw) = pkt.encode() {
-                        let bytes = Self::encode_raw(raw);
-                        self.enqueue_for_viewers(map_index, x, y, bytes);
-                    }
+                    self.broadcast_group_locations_for_self(out);
                 }
                 world::WorldEvent::InTrapRock { session_id, trapped } => {
                     if session_id != self.session_id {
@@ -579,6 +541,13 @@ impl LoginConnection {
                         self.current_y = y;
                         self.direction = direction;
                         map_changed = true;
+                        self.close_forge_page(out);
+                        self.clear_npc();
+                        self.pending_moves.clear();
+                        self.known_monsters.clear();
+                        self.known_ground.clear();
+                        self.known_npcs.clear();
+                        self.known_players.clear();
 
                         if let Some(info) = self.world_db.get_map_info(map_index) {
                             let pkt = SMapChanged {
@@ -655,89 +624,28 @@ impl LoginConnection {
                         )
                     };
 
-                    // Implement the C# PlayerObject.MagicTeleport algorithm:
-                    // sample up to 200 random points around BindLocation
-                    // within a rectangle sized by map_width/(level+1) and
-                    // map_height/(level+1), stopping at the first walkable
-                    // destination.
-                    let mut dest_opt: Option<(i32, i32)> = None;
-
-                    if let Some(info) = self.world_db.get_map_info(bind_map).cloned() {
-                        let dir = &self.world_config.map_path;
-                        if let Ok(map) =
-                            crystal_server_core::world::map::load_map_from_file(
-                                info,
-                                dir.as_path(),
-                            )
-                        {
-                            let width: i32 = map.width as i32;
-                            let height: i32 = map.height as i32;
-
-                            let denom: i32 = (level as i32).saturating_add(1).max(1);
-                            let map_size_x: i32 = (width / denom).max(1);
-                            let map_size_y: i32 = (height / denom).max(1);
-
-                            let mut rng = thread_rng();
-
-                            for _ in 0..200 {
-                                let dx = rng.gen_range(-map_size_x..map_size_x);
-                                let dy = rng.gen_range(-map_size_y..map_size_y);
-
-                                let x = bind_x.saturating_add(dx);
-                                let y = bind_y.saturating_add(dy);
-
-                                if x < 0 || y < 0 {
-                                    continue;
-                                }
-
-                                let ux = x as u16;
-                                let uy = y as u16;
-                                if ux >= map.width || uy >= map.height {
-                                    continue;
-                                }
-
-                                if !map.is_walkable(ux, uy) {
-                                    continue;
-                                }
-
-                                dest_opt = Some((x, y));
-                                break;
-                            }
-                        }
-                    }
-
-                    if let Some((tx, ty)) = dest_opt {
-                        let events2 = {
-                            let mut world = self.world.lock().unwrap();
-                            let mut events2 = world.handle_command(world::WorldCommand::Teleport {
-                                session_id: self.session_id,
-                                map_index: bind_map,
-                                x: tx,
-                                y: ty,
-                            });
-
-                            world.apply_teleport_skill_outcome(
-                                self.session_id,
-                                spell_id,
-                                &mut events2,
-                            );
-
-                            events2
-                        };
-
-                        let map_changed2 = self.handle_world_events(events2, out);
-                        if map_changed2 {
-                            self.known_monsters.clear();
-                            self.known_npcs.clear();
-                            self.known_players.clear();
-                            self.known_heroes.clear();
-                            self.update_visibility(out);
-                        }
+                    if spell_id != world::Spell::Teleport as u8 { continue; }
+                    let events2=self.world.lock().unwrap().teleport_near_bind(
+                        self.session_id,bind_map,bind_x,bind_y,level);
+                    if self.handle_world_events(events2,out) {
+                        self.known_monsters.clear();
+                        self.known_ground.clear();
+                        self.known_npcs.clear();
+                        self.known_players.clear();
+                        self.known_heroes.clear();
+                        self.update_visibility(out);
+                        map_changed=true;
                     }
                 }
                 world::WorldEvent::ObjectLocation { .. } => {}
-                world::WorldEvent::Poisoned { .. } => {}
-                world::WorldEvent::ObjectPoisoned { .. } => {}
+                world::WorldEvent::Poisoned{..}|world::WorldEvent::ObjectPoisoned{..}
+                |world::WorldEvent::PlayerPushed{..}|world::WorldEvent::ObjectPushed{..}
+                |world::WorldEvent::ObjectStruck{..}|world::WorldEvent::PlayerDied{..}
+                |world::WorldEvent::MonsterHitPlayer{..}|world::WorldEvent::MonsterDied{..}
+                |world::WorldEvent::ItemDropped{..}|world::WorldEvent::GoldDropped{..}=>{
+                    let local=crate::tick::immediate(&self.world,&self.world_db,&self.outboxes,self.session_id,event);
+                    self.deliver(local,out);
+                }
                 world::WorldEvent::GainExperience {
                     session_id,
                     amount,
@@ -919,7 +827,20 @@ impl LoginConnection {
                         self.enqueue_for_viewers(map_index, x, y, bytes);
                     }
                 }
+                world::WorldEvent::HealthRevealed { object_id, map_index, x, y, percent, expire } => {
+                    if let Ok(raw)=(SObjectHealth{object_id,percent,expire}).encode(){
+                        let bytes=Self::encode_raw(raw);
+                        if map_index==self.current_map_index && self.current_x.abs_diff(x).max(self.current_y.abs_diff(y))<=Self::DATA_RANGE as u32{
+                            out.push(bytes.clone());
+                        }
+                        self.enqueue_for_viewers(map_index,x,y,bytes);
+                    }
+                }
+                world::WorldEvent::SpellMaterialsChanged {session_id}=>{
+                    if self.session_id==session_id{self.refresh_bag(out);}
+                }
                 world::WorldEvent::ObjectMagic {
+                    cast,
                     session_id,
                     map_index,
                     x,
@@ -940,7 +861,7 @@ impl LoginConnection {
                         target_id,
                         target_x,
                         target_y,
-                        cast: true,
+                        cast,
                         level,
                         // Mirror the C# behaviour for player-cast spells
                         // where the local client is responsible for playing
@@ -963,72 +884,6 @@ impl LoginConnection {
                         self.enqueue_for_viewers(map_index, x, y, bytes);
                     }
                 }
-                world::WorldEvent::ObjectStruck {
-                    attacker_id,
-                    target_id,
-                    map_index,
-                    x,
-                    y,
-                    direction,
-                    damage,
-                    damage_type,
-                    health_percent,
-                    show_struck,
-                } => {
-                    // If this session caused the hit, broadcast visual effects to
-                    // everyone in range except the attacker (who might get separate feedback).
-                    // Wait, C# broadcasts to everyone.
-                    if attacker_id == self.session_id {
-                        let object_id = target_id as u32;
-
-                        if show_struck {
-                            let struck = SObjectStruck {
-                                object_id,
-                                attacker_id: attacker_id as u32,
-                                location_x: x,
-                                location_y: y,
-                                direction,
-                            };
-                            if let Ok(pkt) = struck.encode() {
-                                let raw = Self::encode_raw(pkt);
-                                out.push(raw.clone());
-                                self.enqueue_for_viewers(map_index, x, y, raw);
-                            }
-                        }
-
-                        let dmg = SDamageIndicator {
-                            damage,
-                            damage_type,
-                            object_id,
-                        };
-                        if let Ok(pkt) = dmg.encode() {
-                            let raw = Self::encode_raw(pkt);
-                            out.push(raw.clone());
-                            self.enqueue_for_viewers(map_index, x, y, raw);
-                        }
-
-                        let health = SObjectHealth {
-                            object_id,
-                            percent: health_percent,
-                            expire: 5,
-                        };
-                        if let Ok(pkt) = health.encode() {
-                            let raw = Self::encode_raw(pkt);
-                            tracing::debug!(
-                                "move: send SObjectHealth(ObjectStruck/self-attack) -> sid={} object_id={} percent={} expire={} map={} pos=({}, {})",
-                                self.session_id,
-                                object_id,
-                                health_percent,
-                                5,
-                                map_index,
-                                x,
-                                y,
-                            );
-                            out.push(raw.clone());
-                            self.enqueue_for_viewers(map_index, x, y, raw);
-                        }
-                    }
-                }
                 world::WorldEvent::Struck {
                     attacker_session_id,
                     target_id,
@@ -1044,26 +899,6 @@ impl LoginConnection {
                         if let Ok(pkt) = struck.encode() {
                             out.push(Self::encode_raw(pkt));
                         }
-                    }
-                }
-                world::WorldEvent::MonsterDied {
-                    object_id,
-                    map_index,
-                    x,
-                    y,
-                    direction,
-                } => {
-                    let pkt = SObjectDied {
-                        object_id: object_id as u32,
-                        location_x: x,
-                        location_y: y,
-                        direction,
-                        death_type: 0,
-                    };
-                    if let Ok(raw) = pkt.encode() {
-                        let bytes = Self::encode_raw(raw);
-                        out.push(bytes.clone());
-                        self.enqueue_for_viewers(map_index, x, y, bytes);
                     }
                 }
                 world::WorldEvent::ObjectHidden {
@@ -1136,111 +971,6 @@ impl LoginConnection {
 
                     let pkt = SObjectHide {
                         object_id: object_id as u32,
-                    };
-                    if let Ok(raw) = pkt.encode() {
-                        let bytes = Self::encode_raw(raw);
-                        out.push(bytes.clone());
-                        self.enqueue_for_viewers(map_index, x, y, bytes);
-                    }
-                }
-                world::WorldEvent::MonsterHitPlayer {
-                    attacker_monster_id,
-                    session_id,
-                    map_index,
-                    x,
-                    y,
-                    direction,
-                    damage,
-                    damage_type,
-                    health_percent,
-                    show_struck,
-                } => {
-                    if session_id == self.session_id {
-                        let object_id = self.session_id;
-                        let attacker_id = attacker_monster_id as u32;
-
-                        if show_struck {
-                            let struck = SObjectStruck {
-                                object_id,
-                                attacker_id,
-                                location_x: x,
-                                location_y: y,
-                                direction,
-                            };
-                            if let Ok(pkt) = struck.encode() {
-                                let raw = Self::encode_raw(pkt);
-                                out.push(raw.clone());
-                                self.enqueue_for_viewers(map_index, x, y, raw);
-                            }
-                        }
-
-                        let dmg = SDamageIndicator {
-                            damage,
-                            damage_type,
-                            object_id,
-                        };
-                        if let Ok(pkt) = dmg.encode() {
-                            let raw = Self::encode_raw(pkt);
-                            out.push(raw.clone());
-                            self.enqueue_for_viewers(map_index, x, y, raw);
-                        }
-
-                        let health = SObjectHealth {
-                            object_id,
-                            percent: health_percent,
-                            expire: 5,
-                        };
-                        if let Ok(pkt) = health.encode() {
-                            let raw = Self::encode_raw(pkt);
-                            out.push(raw.clone());
-                            self.enqueue_for_viewers(map_index, x, y, raw);
-                        }
-                    }
-                }
-                world::WorldEvent::ItemDropped {
-                    object_id,
-                    map_index,
-                    x,
-                    y,
-                    item_index,
-                    count,
-                } => {
-                    if let Some(info) = self.world_db.get_item_info(item_index) {
-                        let base_name = info.friendly_name();
-                        let name = if count > 1 {
-                            format!("{} ({})", base_name, count)
-                        } else {
-                            base_name
-                        };
-
-                        let pkt = SObjectItem {
-                            object_id: object_id as u32,
-                            name,
-                            name_colour_argb: Self::item_name_colour_for_grade(info.grade),
-                            location_x: x,
-                            location_y: y,
-                            image: info.image,
-                            grade: info.grade,
-                        };
-                        if let Ok(raw) = pkt.encode() {
-                            let bytes = Self::encode_raw(raw);
-                            out.push(bytes.clone());
-                            self.enqueue_for_viewers(map_index, x, y, bytes);
-                        }
-                    }
-                }
-                world::WorldEvent::GoldDropped {
-                    object_id,
-                    map_index,
-                    x,
-                    y,
-                    gold,
-                } => {
-                    let pkt = SObjectGold {
-                        object_id: object_id as u32,
-                        gold,
-                        location_x: x,
-                        location_y: y,
                     };
                     if let Ok(raw) = pkt.encode() {
                         let bytes = Self::encode_raw(raw);
@@ -1437,42 +1167,42 @@ impl LoginConnection {
                         self.enqueue_for_viewers(map_index, x, y, bytes);
                     }
                 }
-                world::WorldEvent::MapSpellAdded {
-                    map_index,
-                    x,
-                    y,
-                    spell,
-                    direction,
-                    param,
-                } => {
-                    let object_id = Self::safezone_spell_object_id(map_index, x, y);
-                    let pkt = SObjectSpell {
-                        object_id,
-                        location_x: x,
-                        location_y: y,
-                        spell,
-                        direction,
-                        param,
-                    };
-                    if let Ok(raw) = pkt.encode() {
-                        let bytes = Self::encode_raw(raw);
-                        out.push(bytes.clone());
-                        self.enqueue_for_viewers(map_index, x, y, bytes);
+                world::WorldEvent::MapSpellAdded {..} | world::WorldEvent::MapSpellRemoved {..} => {
+                    ground_changed=true;
+                }
+                world::WorldEvent::ReputationChanged{session_id,pk_points,name_colour_argb}=>{
+                    if let Some(stats)=self.current_stats.as_mut(){
+                        if stats.pk_points!=pk_points{
+                            stats.pk_points=pk_points;
+                            if let (Some(id),Some(index))=(&self.account_id,self.current_char_index){
+                                if let Err(error)=self.store.save_character_stats(id,index,stats){
+                                    tracing::warn!(?error,index,"保存PK值失败");
+                                }
+                            }
+                        }
+                    }
+                    let changed=self.player_summaries.lock().unwrap().get_mut(&session_id).is_some_and(|s|{
+                        let changed=s.name_colour_argb!=name_colour_argb;
+                        s.name_colour_argb=name_colour_argb;
+                        changed
+                    });
+                    if changed{
+                        use crystal_shared_proto::scene::{SColourChanged,SObjectColourChanged};
+                        if let Ok(raw)=(SColourChanged{name_colour_argb}).encode(){
+                            out.push(Self::encode_raw(raw));
+                        }
+                        if let Ok(raw)=(SObjectColourChanged{object_id:session_id,name_colour_argb}).encode(){
+                            self.enqueue_for_viewers(self.current_map_index,self.current_x,self.current_y,Self::encode_raw(raw));
+                        }
                     }
                 }
-                world::WorldEvent::MapSpellRemoved {
-                    map_index,
-                    x,
-                    y,
-                    spell: _,
-                } => {
-                    let object_id = Self::safezone_spell_object_id(map_index, x, y);
-                    let pkt = SObjectRemove { object_id };
-                    if let Ok(raw) = pkt.encode() {
-                        let bytes = Self::encode_raw(raw);
-                        out.push(bytes.clone());
-                        self.enqueue_for_viewers(map_index, x, y, bytes);
+                world::WorldEvent::DurabilityChanged{unique_id,current_dura,..}=>{
+                    if let Ok(raw)=(crystal_shared_proto::item::SDuraChanged{unique_id,current_dura}).encode(){
+                        out.push(Self::encode_raw(raw));
                     }
+                }
+                world::WorldEvent::PlayerVitalsChanged { session_id, hp, mp } => {
+                    self.send_vitals(session_id, hp, mp, out);
                 }
                 world::WorldEvent::PlayerHealed {
                     session_id,
@@ -1483,21 +1213,9 @@ impl LoginConnection {
                     new_hp,
                     show_healing_effect,
                 } => {
-                    // Update HP/MP for the healed player on their own
-                    // connection, mirroring the behaviour of the original
-                    // server's SHealthChanged packet.
-                    if session_id == self.session_id {
-                        if let Some(ref mut stats) = self.current_stats {
-                            stats.hp = new_hp;
-                            let pkt = SHealthChanged {
-                                hp: stats.hp,
-                                mp: stats.mp,
-                            };
-                            if let Ok(raw) = pkt.encode() {
-                                out.push(Self::encode_raw(raw));
-                            }
-                        }
-                    }
+                    let (hp, mp) = self.world.lock().unwrap()
+                        .player_current_hp_mp(session_id).unwrap_or((new_hp, 0));
+                    self.send_vitals(session_id, hp, mp, out);
 
                     // Broadcast an ObjectHealth update so that nearby
                     // clients can render the healed player's head HP bar,
@@ -1827,59 +1545,26 @@ impl LoginConnection {
                         }
                     }
                 }
-                world::WorldEvent::QuestItemRemoved { session_id, unique_id, count } => {
-                    if session_id == self.session_id {
-                        // Send SDeleteQuestItem packet to notify client about quest item removal
-                        // Mirrors C# S.DeleteQuestItem behavior
-                        use crystal_shared_proto::quest::SDeleteQuestItem;
-                        let pkt = SDeleteQuestItem {
-                            unique_id,
-                            count,
-                        };
-                        if let Ok(raw) = pkt.encode() {
-                            out.push(Self::encode_raw(raw));
-                        }
-                        
-                        // Since Rust server uses regular inventory instead of QuestInventory,
-                        // we also send SUserSlotsRefresh to ensure inventory is synchronized
-                        let (inv, eq) = {
-                            let world = self.world.lock().unwrap();
-                            world
-                                .player_items(self.session_id)
-                                .unwrap_or((
-                                    crystal_server_core::item::Inventory::new_default(),
-                                    crystal_server_core::item::Equipment::new_default(),
-                                ))
-                        };
-                        let refresh = SUserSlotsRefresh {
-                            inventory: inv.slots,
-                            equipment: eq.slots,
-                        };
-                        if let Ok(raw) = refresh.encode() {
-                            out.push(Self::encode_raw(raw));
-                        }
-                    }
-                }
-                world::WorldEvent::PlayerDied { session_id } => {
-                    if session_id == self.session_id {
-                        // Call default NPC Die page after player death
-                        // C#: CallDefaultNPC(DefaultNPCType.Die)
-                        // C# generates key as: "Die" (no parameters)
-                        // Then wraps it as: string.Format("[@_{0}]", key) -> "[@_Die]"
-                        use crystal_shared_proto::npc::CCallNPC;
-                        let die_key = "Die".to_string();
-                        let call_npc_msg = CCallNPC {
-                            object_id: super::LoginConnection::DEFAULT_NPC_ID,
-                            key: die_key,
-                        };
-                        // Call handle_call_npc directly (it's pub(crate) and part of LoginConnection impl)
-                        self.handle_call_npc(call_npc_msg, out);
-                    }
-                }
             }
         }
 
+        if ground_changed{
+            let ground=self.world.lock().unwrap().ground_in_view(self.session_id,Self::DATA_RANGE as u32);
+            self.sync_ground(ground,out);
+        }
         map_changed
+    }
+
+    pub(super) fn after_death(&mut self,out:&mut Vec<Vec<u8>>){
+        self.pending_moves.clear();
+        self.close_forge_page(out);
+        self.clear_npc();
+        self.close_trade(out);
+        self.refresh_bag(out);
+        if let Err(err)=self.save_character(){tracing::error!(?err,"角色死亡保存失败");}
+        self.handle_call_npc(crystal_shared_proto::npc::CCallNPC{
+            object_id:Self::DEFAULT_NPC_ID,key:"Die".into()
+        },out);
     }
 
     pub(crate) fn handle_magic(&mut self, msg: CMagic, out: &mut Vec<Vec<u8>>) {
@@ -1892,6 +1577,7 @@ impl LoginConnection {
             world.handle_command(world::WorldCommand::Magic {
                 session_id: self.session_id,
                 spell: msg.spell,
+                spell_target_lock:msg.spell_target_lock,
                 direction: msg.direction,
                 target_id: msg.target_id,
                 x: msg.x,
@@ -1937,24 +1623,7 @@ impl LoginConnection {
 
         let _ = self.handle_world_events(events, out);
 
-        // 对通过普通攻击键触发的技能（包括消耗 MP 的近战/魔法）也在攻击后
-        // 主动同步一次 HP/MP，避免仅依赖后续伤害或回复事件间接刷新。
-        let (hp, mp) = {
-            let world = self.world.lock().unwrap();
-            world
-                .player_current_hp_mp(self.session_id)
-                .unwrap_or((0, 0))
-        };
-
-        if let Some(stats) = self.current_stats.as_mut() {
-            stats.hp = hp;
-            stats.mp = mp;
-        }
-
-        let hc = SHealthChanged { hp, mp };
-        if let Ok(raw) = hc.encode() {
-            out.push(Self::encode_raw(raw));
-        }
+        // 半月弯刀的消耗由 PlayerVitalsChanged 事件单独发给本人。
         self.update_visibility(out);
     }
 
@@ -1985,47 +1654,11 @@ impl LoginConnection {
             return;
         }
 
-        // C# semantics:
-        // - canUse > None (-1): apply to player
-        // - else (== None): apply to hero if spawned
-        // Player toggles are now persisted in world state so the setting
-        // affects subsequent logic and survives beyond a single packet.
-        if msg.can_use_state > -1 {
-            let events = {
-                let mut world = self.world.lock().unwrap();
-                world.handle_command(world::WorldCommand::SpellToggle {
-                    session_id: self.session_id,
-                    spell_id: msg.spell,
-                    can_use_state: msg.can_use_state,
-                })
-            };
-            let _ = self.handle_world_events(events, out);
-            return;
-        }
-
-        // Hero toggles are not yet represented in world state; keep a local
-        // echo so the UI remains responsive.
-        let enabled = if self.hero_spell_toggles.contains(&msg.spell) {
-            self.hero_spell_toggles.remove(&msg.spell);
-            false
-        } else {
-            self.hero_spell_toggles.insert(msg.spell);
-            true
-        };
-        let target_object_id: u32 = if self.hero_spawn_state >= 2 {
-            hero_object_id(self.session_id)
-        } else {
-            self.session_id
-        };
-
-        let pkt = SSpellToggle {
-            object_id: target_object_id,
-            spell: msg.spell,
-            can_use: enabled,
-        };
-        if let Ok(raw) = pkt.encode() {
-            out.push(Self::encode_raw(raw));
-        }
+        // -1 是英雄按键，1.76 不开放。拒绝原样回显伪造的开关状态。
+        let events = self.world.lock().unwrap().handle_command(world::WorldCommand::SpellToggle {
+            session_id:self.session_id, spell_id:msg.spell, can_use_state:msg.can_use_state
+        });
+        let _ = self.handle_world_events(events,out);
     }
 
     pub(crate) fn handle_harvest(&mut self, msg: CHarvest, _out: &mut Vec<Vec<u8>>) {
@@ -2147,7 +1780,7 @@ impl LoginConnection {
         // Determine the bind location for this character (equivalent to C#
         // BindMapIndex/BindLocation). If none is stored, fall back to the
         // current map/position.
-        let (mut dest_map, mut dest_x, mut dest_y, dest_dir) = if let (
+        let (mut dest_map, mut dest_x, mut dest_y, _) = if let (
             Some(ref account_id),
             Some(char_idx),
         ) = (self.account_id.as_ref(), self.current_char_index)
@@ -2195,34 +1828,19 @@ impl LoginConnection {
             }
         }
 
-        // Revive the player at the chosen bind location on the world side and
-        // then issue a Teleport command so that a MapChanged event is emitted,
-        // mirroring the C# TownRevive behaviour of reviving at town.
-        let (map_index, x, y, direction, hp, mp, events) = {
-            let mut world = self.world.lock().unwrap();
-            let Some((map_index, x, y, direction, hp, mp)) = world.revive_player_to_position(
-                self.session_id,
-                dest_map,
-                dest_x,
-                dest_y,
-                dest_dir,
-            ) else {
-                return;
-            };
-            let events = world.handle_command(world::WorldCommand::Teleport {
-                session_id: self.session_id,
-                map_index,
-                x,
-                y,
-            });
-            (map_index, x, y, direction, hp, mp, events)
-        };
+        let Some((map_index,x,y,direction,hp,mp)) = self.world.lock().unwrap()
+            .revive_player_to_position(self.session_id,dest_map,dest_x,dest_y,self.direction)
+            else {return};
+        let events=vec![
+            world::WorldEvent::MapChanged{session_id:self.session_id,map_index,x,y,direction}
+        ];
 
         // Let the shared world-event handler emit SMapChanged and update
         // visibility state for the new town map.
         let map_changed = self.handle_world_events(events, out);
         if map_changed {
             self.known_monsters.clear();
+            self.known_ground.clear();
             self.known_npcs.clear();
             self.known_players.clear();
             self.known_heroes.clear();
@@ -2254,9 +1872,9 @@ impl LoginConnection {
         };
         if let Ok(pkt) = obj_revived.encode() {
             let raw = Self::encode_raw(pkt);
-            out.push(raw.clone());
             self.enqueue_for_viewers(map_index, x, y, raw);
         }
+        if let Err(error)=self.save_character(){tracing::error!(?error,"复活状态保存失败");}
     }
 
     pub(crate) fn handle_accept_reincarnation(&mut self, out: &mut Vec<Vec<u8>>) {

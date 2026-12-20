@@ -110,11 +110,6 @@ impl<P: WorldProvider> World<P> {
         map_index: i32,
         monster_id: u64,
     ) -> bool {
-        let attacker = match self.players.get(&attacker_sid) {
-            Some(p) => p,
-            None => return false,
-        };
-
         let monsters = match self.monsters.get(&map_index) {
             Some(ms) => ms,
             None => return false,
@@ -125,6 +120,19 @@ impl<P: WorldProvider> World<P> {
             None => return false,
         };
 
+        self.can_hit_monster(attacker_sid, map_index, monster)
+    }
+
+    pub(super) fn can_hit_monster(
+        &self,
+        attacker_sid: SessionId,
+        map_index: i32,
+        monster: &crate::world::monster::MonsterInstance,
+    ) -> bool {
+        let Some(attacker)=self.players.get(&attacker_sid) else {return false};
+        if attacker.dead || attacker.map_index != map_index || monster.hp <= 0 || monster.dead {
+            return false;
+        }
         // Wild monsters (no owner) are always valid targets regardless of
         // AttackMode; map-level NoFight/SafeZone rules are handled elsewhere.
         let owner_sid = match monster.owner_session_id {

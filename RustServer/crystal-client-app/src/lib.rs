@@ -9,14 +9,15 @@
 mod app_builder;
 mod plugins;
 mod resources;
-mod startup;
 mod shutdown;
+mod startup;
 
-pub use app_builder::{build_app, build_app_with_config};
+pub use app_builder::{build_app, build_app_with_config, build_classic_app};
+pub use crystal_client_scene::ClientOptions;
 pub use plugins::ClientPlugins;
-pub use resources::{LoginUiConfig, LibTestConfig, RuntimeConfig};
-pub use startup::startup_systems;
+pub use resources::{LibTestConfig, LoginUiConfig, RuntimeConfig};
 pub use shutdown::shutdown_systems;
+pub use startup::startup_systems;
 
 /// 运行客户端应用
 ///
@@ -27,4 +28,3 @@ pub fn run(cfg: RuntimeConfig) {
     let mut app = build_app_with_config(cfg);
     app.run();
 }
-

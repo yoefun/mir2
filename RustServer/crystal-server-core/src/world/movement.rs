@@ -1,24 +1,33 @@
-use crate::world::map;
+use super::{types::PoisonType, SessionId};
 use crate::world::player::PlayerState;
 use crate::world::provider::WorldProvider;
+use crystal_game_model::{
+    movement::{MOVE_DELAY_MS, TURN_DELAY_MS},
+    Position,
+};
 
 use super::{World, WorldEvent};
 
 impl<P: WorldProvider> World<P> {
-    pub(super) fn check_map_movement(&mut self, player: &mut PlayerState, events: &mut Vec<WorldEvent>) {
+    fn check_map_movement(
+        &mut self,
+        player: &mut PlayerState,
+        tile: Position,
+        events: &mut Vec<WorldEvent>,
+    ) -> bool {
         let current_map_index = player.map_index;
         // Limit the lifetime of the immutable borrow from provider so that we can
         // subsequently borrow &mut self when loading maps and spawning monsters.
         let (dest_map_index, dest_x, dest_y) = {
             let Some(map_info) = self.provider.get_map_info(current_map_index) else {
-                return;
+                return false;
             };
 
             let Some(movement) = map_info
                 .movements
                 .iter()
                 .find(|m| {
-                    if m.source_x != player.x || m.source_y != player.y {
+                    if m.source_x != tile.x || m.source_y != tile.y {
                         return false;
                     }
 
@@ -56,7 +65,7 @@ impl<P: WorldProvider> World<P> {
                     true
                 })
             else {
-                return;
+                return false;
             };
             tracing::debug!(
                 "[move] check_map_movement: from map {} at ({}, {}) using movement source=({}, {}) -> dest map {} at ({}, {})",
@@ -75,14 +84,14 @@ impl<P: WorldProvider> World<P> {
 
         match self.get_or_load_map(dest_map_index) {
             Some(dest_map) => {
-                if dest_x < 0 || dest_y < 0 {
+                if u16::try_from(dest_x).is_err() || u16::try_from(dest_y).is_err() {
                     tracing::debug!(
                         "[move] Map movement blocked: dest out of bounds ({}, {}) on map {}",
                         dest_x,
                         dest_y,
                         dest_map_index,
                     );
-                    return;
+                    return false;
                 }
 
                 let ux = dest_x as u16;
@@ -97,7 +106,7 @@ impl<P: WorldProvider> World<P> {
                         dest_map.width,
                         dest_map.height,
                     );
-                    return;
+                    return false;
                 }
 
                 if !dest_map.is_walkable(ux, uy) {
@@ -109,7 +118,7 @@ impl<P: WorldProvider> World<P> {
                         dest_y,
                         attr,
                     );
-                    return;
+                    return false;
                 }
 
                 self.spawn_monsters_for_map(dest_map_index, &dest_map);
@@ -139,103 +148,115 @@ impl<P: WorldProvider> World<P> {
                     y: player.y,
                     direction: player.direction,
                 });
+                true
             }
             None => {
                 tracing::debug!(
                     "[move] Map movement failed: could not load destination map {} from ({}, {})",
-                    dest_map_index, player.x, player.y
+                    dest_map_index,
+                    player.x,
+                    player.y
                 );
+                false
             }
         }
     }
 
-    pub(super) fn apply_step(
+    /// 与 HumanObject.Run 一致，第二格被挡时不能先走一格。途中的传送点
+    /// 应在下一格之前生效，失败时保持原格和占位不变。
+    pub(super) fn move_player(
         &mut self,
-        player: &mut PlayerState,
-        map: Option<map::Map>,
+        session_id: SessionId,
         direction: u8,
-        distance: i32,
+        distance: u8,
+        events: &mut Vec<WorldEvent>,
     ) {
-        let (dx, dy) = match direction {
-            0 => (0, -1),
-            1 => (1, -1),
-            2 => (1, 0),
-            3 => (1, 1),
-            4 => (0, 1),
-            5 => (-1, 1),
-            6 => (-1, 0),
-            7 => (-1, -1),
-            _ => (0, 0),
-        };
-
-        if distance <= 0 {
-            player.direction = direction;
+        let Some(p) = self.players.get(&session_id) else {
             return;
-        }
+        };
+        let map_index = p.map_index;
+        let start = Position { x: p.x, y: p.y };
+        let mask = p.current_poison_mask;
+        let now = self.time_ms;
+        let blocked = direction >= 8
+            || p.dead
+            || now < p.next_action_time_ms
+            || p.in_trap_rock
+            || mask
+                & (PoisonType::Paralysis as u16
+                    | PoisonType::LRParalysis as u16
+                    | PoisonType::Frozen as u16)
+                != 0;
 
-        let steps = distance;
-        let mut cur_x = player.x;
-        let mut cur_y = player.y;
-        let map_index = player.map_index;
-        let session_id = player.session_id;
-
-        for _ in 0..steps {
-            let tx = cur_x + dx;
-            let ty = cur_y + dy;
-
-            if tx < 0 || ty < 0 || tx > u16::MAX as i32 || ty > u16::MAX as i32 {
-                tracing::debug!("[move] blocked: out of bounds ({}, {})", tx, ty);
-                break;
+        if !blocked {
+            let map = self.get_or_load_map(map_index);
+            if distance == 2 {
+                self.remove_invisibility_buffs_on_move(session_id, events);
             }
-
-            if let Some(ref m) = map {
-                let ux = tx as u16;
-                let uy = ty as u16;
-
-                if !m.is_walkable(ux, uy) {
-                    let attr = m.cell(ux, uy).map(|c| &c.attribute);
-                    tracing::debug!(
-                        "[move] blocked on map {} from ({}, {}) to ({}, {}), attr={:?}",
-                        player.map_index,
-                        cur_x,
-                        cur_y,
-                        tx,
-                        ty,
-                        attr,
-                    );
-                    break;
+            let mut player = self.players.remove(&session_id).unwrap();
+            let mut next = start;
+            let mut allowed = map.is_some();
+            let mut transferred = false;
+            if distance == 2 {
+                player.direction = direction;
+            }
+            if let Some(map) = map {
+                for _ in 0..distance {
+                    let Some(cell) = next.step(direction) else {
+                        allowed = false;
+                        break;
+                    };
+                    if !map.valid_point(cell.x, cell.y)
+                        || self.is_cell_blocked(map_index, cell.x, cell.y)
+                    {
+                        allowed = false;
+                        break;
+                    }
+                    next = cell;
+                    player.direction = direction;
+                    if self.check_map_movement(&mut player, next, events) {
+                        transferred = true;
+                        break;
+                    }
+                }
+                if distance == 0 {
+                    player.direction = direction;
+                    self.check_map_movement(&mut player, start, events);
+                } else if allowed && !transferred {
+                    self.remove_player_from_occupancy(session_id, map_index, start.x, start.y);
+                    self.add_player_to_occupancy(session_id, map_index, next.x, next.y);
+                    player.x = next.x;
+                    player.y = next.y;
                 }
             }
-
-            // Dynamic blocking: prevent walking into cells occupied by other
-            // players or monsters, mirroring C# Cell.Objects + Blocking.
-            if self.is_cell_blocked(map_index, tx, ty) {
-                break;
+            if allowed {
+                let delay = if distance == 0 {
+                    TURN_DELAY_MS
+                } else {
+                    MOVE_DELAY_MS
+                };
+                let factor = if mask & PoisonType::Slow as u16 != 0 {
+                    2
+                } else {
+                    1
+                };
+                player.next_action_time_ms = now.saturating_add(delay as i64 * factor);
             }
-
-            // Move one step and update occupancy tracking.
-            self.remove_player_from_occupancy(session_id, map_index, cur_x, cur_y);
-            self.add_player_to_occupancy(session_id, map_index, tx, ty);
-            cur_x = tx;
-            cur_y = ty;
+            self.players.insert(session_id, player);
+            if allowed && distance == 1 {
+                self.remove_invisibility_buffs_on_move(session_id, events);
+            }
+            if allowed && distance > 0 && !transferred {
+                self.player_steps_on_wall(session_id, map_index, next, events);
+            }
         }
-
-        // tracing::debug!(
-        //     "[move] apply_step: map {} dir {} dist {} from ({}, {}) to ({}, {})",
-        //     player.map_index,
-        //     direction,
-        //     distance,
-        //     player.x,
-        //     player.y,
-        //     cur_x,
-        //     cur_y,
-        // );
-
-        let moved = cur_x != player.x || cur_y != player.y;
-        player.x = cur_x;
-        player.y = cur_y;
-        if moved {
-            player.direction = direction;
-        }
+        let p = &self.players[&session_id];
+        events.push(WorldEvent::UserLocation {
+            session_id,
+            map_index: p.map_index,
+            x: p.x,
+            y: p.y,
+            direction: p.direction,
+        });
     }
 }

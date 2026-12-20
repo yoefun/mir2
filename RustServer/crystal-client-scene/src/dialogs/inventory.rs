@@ -1,23 +1,226 @@
-//! 背包对话框
+use super::*;
+use crystal_client_asset::classic::{Library, Picture};
+use crystal_shared_proto::item_types::UserItemData;
 
-use bevy::prelude::*;
-use super::common::*;
-
-/// 背包对话框组件
-#[derive(Component)]
-pub struct InventoryDialog;
-
-/// 创建背包对话框
-pub fn spawn_inventory_dialog(
-    commands: &mut Commands,
-) -> Entity {
-    // TODO: 使用 crystal-client-ui 创建背包对话框
-    commands.spawn((
-        DialogRoot {
-            dialog_type: DialogType::Inventory,
-            visible: true,
-        },
-        InventoryDialog,
-    )).id()
+pub(super) fn icon(ui: &mut Ui, play: &Play, item: &UserItemData, x: f32, y: f32, size: f32) {
+    if let Some(info) = play.bag.info.get(&item.item_index) {
+        ui.icon(
+            Picture(Library::Item, info.image as usize),
+            x,
+            y,
+            size,
+            size,
+        );
+    }
+    if item.count > 1 {
+        ui.text(
+            x + 1.,
+            y + size - 11.,
+            41.,
+            12.,
+            JADE,
+            item.count.to_string(),
+        );
+    }
 }
 
+fn attributes(play: &Play, item: &UserItemData) -> String {
+    let Some(info) = play.bag.info.get(&item.item_index) else {
+        return String::new();
+    };
+    let mut stats = [0i32; 16];
+    for &(key, value) in info.stats.entries.iter().chain(&item.added_stats.entries) {
+        if let Some(total) = stats.get_mut(key as usize) {
+            *total = total.saturating_add(value)
+        }
+    }
+    let mut list = Vec::new();
+    if item.refine_added > 0 {
+        list.push("待鉴定".to_owned());
+    }
+    for (n, name) in ["防御", "魔御", "攻击", "魔法", "道术"]
+        .into_iter()
+        .enumerate()
+    {
+        let (min, max) = (stats[n * 2], stats[n * 2 + 1]);
+        if min != 0 || max != 0 {
+            list.push(format!("{name} {min}–{max}"))
+        }
+    }
+    for (n, name) in ["准确", "敏捷", "生命", "魔力", "攻速", "幸运"]
+        .into_iter()
+        .enumerate()
+    {
+        let value = stats[10 + n];
+        if value != 0 {
+            list.push(format!("{name} {value:+}"))
+        }
+    }
+    list.join("  ")
+}
+
+pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
+    let bag = &play.bag;
+    let title = if let Some((from, _)) = front.move_from {
+        format!("从第 {} 格移动到…", from + 1)
+    } else {
+        format!(
+            "背包   {} / {}",
+            bag.inventory.iter().flatten().count(),
+            bag.inventory.len()
+        )
+    };
+    heading(ui, 551., 65., 445., 516., &title);
+    for (i, slot) in bag.inventory.iter().take(46).enumerate() {
+        let (x, y) = (571. + 51. * (i % 8) as f32, 129. + 50. * (i / 8) as f32);
+        let key = if i < 6 {
+            (i + 1).to_string()
+        } else {
+            String::new()
+        };
+        ui.select(
+            x,
+            y,
+            47.,
+            46.,
+            if slot.is_none() { &key } else { "" },
+            Click::Slot(i),
+            Some(i) == front.slot,
+        );
+        if let Some(item) = slot {
+            icon(ui, play, item, x + 7., y + 6., 32.);
+        }
+    }
+    if let Some((n, item)) = front
+        .slot
+        .and_then(|i| Some((i, bag.inventory.get(i)?.as_ref()?)))
+    {
+        ui.text(
+            572.,
+            437.,
+            399.,
+            16.,
+            GOLD,
+            brief(bag.name(item.item_index), 24),
+        );
+        if let Some(info) = bag.info.get(&item.item_index) {
+            let mut data = format!(
+                "重量 {}   数量 {}   标价 {}",
+                info.weight, item.count, info.price
+            );
+            if item.max_dura > 0 {
+                data.push_str(&format!(
+                    "   持久 {:.1}/{:.1}",
+                    item.current_dura as f32 / 1000.,
+                    item.max_dura as f32 / 1000.
+                ));
+            }
+            ui.text(572., 462., 404., 14., PAPER, data);
+            ui.text(
+                572.,
+                484.,
+                404.,
+                13.,
+                JADE,
+                brief(&attributes(play, item), 32),
+            );
+        }
+        if front.panel == Some(Panel::Merchant) {
+            let act = match play.merchant.service {
+                Service::Refine | Service::CheckRefine => {
+                    let Some(info) = bag.info.get(&item.item_index) else {
+                        return;
+                    };
+                    let confirm = front.confirm_item == Some(item.unique_id);
+                    let label = match (play.merchant.service, info.item_type) {
+                        (Service::Refine, _) if play.merchant.refining => return,
+                        (Service::Refine, 1) if item.refine_added == 0 => {
+                            if confirm {
+                                "确认升级"
+                            } else {
+                                "升级武器"
+                            }
+                        }
+                        (Service::Refine, 5..=7 | 14) => "放入材料",
+                        (Service::CheckRefine, 1) if item.refine_added != 0 => {
+                            if confirm {
+                                "确认鉴定"
+                            } else {
+                                "鉴定武器"
+                            }
+                        }
+                        _ => return,
+                    };
+                    ui.select(569., 526., 126., 32., label, Click::Activate, confirm);
+                    return;
+                }
+                Service::Storage => "存入仓库",
+                Service::Repair => "普通修理",
+                Service::SpecialRepair => "特殊修理",
+                Service::BuySell | Service::Sell => "出售一件",
+                _ => return,
+            };
+            ui.button(569., 526., 126., 32., act, Click::Activate);
+        } else if front.panel == Some(Panel::Social) {
+            if let Some(to) = play.social.offered.iter().position(Option::is_none) {
+                ui.button(
+                    569.,
+                    526.,
+                    126.,
+                    32.,
+                    "放入交易栏",
+                    Click::Play(Action::OfferItem(n, to)),
+                );
+            }
+        } else {
+            let equip = bag
+                .info
+                .get(&item.item_index)
+                .and_then(|info| bag.slot_for(info.item_type))
+                .is_some();
+            ui.button(
+                569.,
+                526.,
+                126.,
+                32.,
+                if equip { "穿戴" } else { "使用" },
+                Click::Activate,
+            );
+            ui.button(
+                708.,
+                526.,
+                126.,
+                32.,
+                if front.move_from.is_none() {
+                    "移动"
+                } else {
+                    "取消移动"
+                },
+                Click::Move(n),
+            );
+            let confirm = front.confirm_item == Some(item.unique_id);
+            ui.select(
+                847.,
+                526.,
+                126.,
+                32.,
+                if confirm {
+                    "确认丢弃一件"
+                } else {
+                    "丢弃"
+                },
+                Click::Drop,
+                confirm,
+            );
+        }
+    } else {
+        ui.text(
+            572.,
+            454.,
+            394.,
+            15.,
+            MUTED,
+            "选择物品查看属性。前六格可用数字键操作。",
+        );
+    }
+}

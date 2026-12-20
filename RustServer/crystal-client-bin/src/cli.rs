@@ -14,8 +14,16 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) start: Option<i32>,
 
-    #[arg(long)]
+    /// 保留原启动参数。现在默认进入图形界面。
+    #[arg(long,conflicts_with="runtime_chat")]
     pub(crate) login_ui: bool,
+    /// 开发用网络调试控制台。
+    #[arg(long)]
+    pub(crate) runtime_chat:bool,
+    #[arg(long)]
+    pub(crate) map_dir:Option<String>,
+    #[arg(long)]
+    pub(crate) font:Option<String>,
     #[arg(long)]
     pub(crate) data_dir: Option<String>,
 

@@ -151,11 +151,9 @@ impl SNpcGoods {
         // written by NPCGoods.WritePacket is GZip-compressed before framing.
         // To stay compatible with the official client, we mirror that here.
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        // Ignore compression errors and fall back to raw payload if needed.
-        let payload = match encoder.write_all(&self.goods_bytes).and_then(|_| encoder.finish()) {
-            Ok(bytes) => bytes,
-            Err(_) => self.goods_bytes.clone(),
-        };
+        // A Vec sink cannot fail I/O. Never put uncompressed data under this ID.
+        encoder.write_all(&self.goods_bytes).expect("gzip to Vec");
+        let payload = encoder.finish().expect("finish gzip to Vec");
 
         RawPacket {
             id: ServerPacketId::NpcGoods as i16,
@@ -164,9 +162,17 @@ impl SNpcGoods {
     }
 
     pub fn decode(payload: &[u8]) -> io::Result<Self> {
-        Ok(SNpcGoods {
-            goods_bytes: payload.to_vec(),
-        })
+        // Shared/ServerPackets.cs, NPCGoods.Compressed = true. Bound inflated
+        // data independently of the u16 compressed frame size.
+        const MAX_GOODS: u64 = 4 * 1024 * 1024;
+        let mut goods_bytes = Vec::new();
+        flate2::read::GzDecoder::new(payload)
+            .take(MAX_GOODS + 1)
+            .read_to_end(&mut goods_bytes)?;
+        if goods_bytes.len() as u64 > MAX_GOODS {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "NPC goods too large"));
+        }
+        Ok(SNpcGoods { goods_bytes })
     }
 }
 
@@ -944,10 +950,23 @@ mod tests {
 
         let raw = p.encode();
         assert_eq!(raw.id, ServerPacketId::NpcGoods as i16);
-        assert_eq!(raw.payload, p.goods_bytes);
+        assert_eq!(&raw.payload[..3], &[0x1f, 0x8b, 8]);
 
         let decoded = SNpcGoods::decode(&raw.payload).expect("decode SNpcGoods");
         assert_eq!(decoded.goods_bytes, p.goods_bytes);
+    }
+
+    #[test]
+    fn npc_goods_dotnet_gzip_and_corrupt_frames() {
+        // .NET GZipStream, count=0, rate=1f, panel=1, hide=false.
+        let bytes = [31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 99, 96, 0, 129, 6, 123,
+            70, 6, 0, 161, 77, 255, 56, 10, 0, 0, 0];
+        let goods = SNpcGoods::decode(&bytes).unwrap();
+        assert_eq!(goods.goods_bytes, [0, 0, 0, 0, 0, 0, 128, 63, 1, 0]);
+        assert!(SNpcGoods::decode(&bytes[..23]).is_err());
+        assert!(SNpcGoods::decode(&goods.goods_bytes).is_err());
+        let large = SNpcGoods { goods_bytes: vec![0; 4 * 1024 * 1024 + 1] };
+        assert!(SNpcGoods::decode(&large.encode().payload).is_err());
     }
 
     #[test]

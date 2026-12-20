@@ -227,7 +227,7 @@ pub fn thrusting_max_range<P: WorldProvider>(provider: &P, _level: u8) -> i32 {
     base
 }
 
-/// Resolve the Slaying (刺杀剑术) charge/consume behaviour for a single
+/// Resolve the Slaying (攻杀剑术) charge/consume behaviour for a single
 /// melee attack. This mirrors the logic embedded in combat.rs, updating the
 /// effective spell and level as well as the player's slaying_charged flag
 /// and whether a SpellToggle event should be emitted.
@@ -239,7 +239,7 @@ pub fn resolve_slaying_for_attack(
 ) {
     // If the player explicitly attempts to use Slaying, require an existing
     // charge; otherwise fall back to a plain melee swing.
-    if *level > 0 && *effective_spell == Spell::Slaying as u8 {
+    if *effective_spell == Spell::Slaying as u8 {
         if !player.slaying_charged {
             *effective_spell = 0;
             *level = 0;
@@ -382,12 +382,7 @@ pub fn cast_half_moon<P: WorldProvider>(
                     if hit && raw_damage > 0 {
                         damage_done = raw_damage;
 
-                        if raw_damage >= m.hp {
-                            m.hp = 0;
-                            dead = true;
-                        } else {
-                            m.hp -= raw_damage;
-                        }
+                        dead = m.take_damage(raw_damage);
 
                         new_hp = if dead { 0 } else { m.hp.max(0) };
                     }
@@ -449,29 +444,7 @@ pub fn cast_half_moon<P: WorldProvider>(
                 if !monster_drops.is_empty() {
                     let item_offset = attacker_stats.get(Stat::ItemDropRatePercent);
                     let gold_offset = attacker_stats.get(Stat::GoldDropRatePercent);
-                    let mut rng = thread_rng();
-                    let mut total = crate::world::drop::DropRewardInfo {
-                        items: Vec::new(),
-                        gold: 0,
-                    };
-
-                    for d in &monster_drops {
-                        if d.quest_required {
-                            continue;
-                        }
-
-                        if let Some(r) = d.attempt_drop(
-                            world.drop_rate,
-                            item_offset,
-                            gold_offset,
-                            &mut rng,
-                        ) {
-                            total.gold = total.gold.saturating_add(r.gold);
-                            if !r.items.is_empty() {
-                                total.items.extend(r.items);
-                            }
-                        }
-                    }
+                    let total=world.roll_loot(session_id,&monster_drops,item_offset,gold_offset);
 
                     tracing::debug!(
                         "[drop-total] monster_index={} gold={} items_len={}",
@@ -684,12 +657,7 @@ pub fn cast_cross_half_moon<P: WorldProvider>(
                     if hit && raw_damage > 0 {
                         damage_done = raw_damage;
 
-                        if raw_damage >= m.hp {
-                            m.hp = 0;
-                            dead = true;
-                        } else {
-                            m.hp -= raw_damage;
-                        }
+                        dead = m.take_damage(raw_damage);
 
                         new_hp = if dead { 0 } else { m.hp.max(0) };
                     }
@@ -750,29 +718,7 @@ pub fn cast_cross_half_moon<P: WorldProvider>(
                 if !monster_drops.is_empty() {
                     let item_offset = attacker_stats.get(Stat::ItemDropRatePercent);
                     let gold_offset = attacker_stats.get(Stat::GoldDropRatePercent);
-                    let mut rng = thread_rng();
-                    let mut total = crate::world::drop::DropRewardInfo {
-                        items: Vec::new(),
-                        gold: 0,
-                    };
-
-                    for d in &monster_drops {
-                        if d.quest_required {
-                            continue;
-                        }
-
-                        if let Some(r) = d.attempt_drop(
-                            world.drop_rate,
-                            item_offset,
-                            gold_offset,
-                            &mut rng,
-                        ) {
-                            total.gold = total.gold.saturating_add(r.gold);
-                            if !r.items.is_empty() {
-                                total.items.extend(r.items);
-                            }
-                        }
-                    }
+                    let total=world.roll_loot(session_id,&monster_drops,item_offset,gold_offset);
 
                     tracing::debug!(
                         "[drop-total] monster_index={} gold={} items_len={}",
@@ -908,6 +854,7 @@ pub fn cast_flaming_sword<P: WorldProvider>(
     };
 
     events.push(WorldEvent::ObjectMagic {
+        cast:true,
         session_id,
         map_index,
         x,
@@ -1237,17 +1184,6 @@ pub fn cast_shoulder_dash<P: WorldProvider>(
         };
 
         let level = magic.level;
-        let cost = match compute_magic_mana_cost(&world.provider, &player.stats.total, spell_id, level)
-        {
-            Some(c) => c,
-            None => return,
-        };
-
-        if player.mp < cost {
-            return;
-        }
-
-        player.mp -= cost;
         player.direction = direction;
         player.next_action_time_ms = now_ms.saturating_add(600);
 
@@ -2047,15 +1983,9 @@ pub fn cast_blade_avalanche<P: WorldProvider>(
                         if let Some(monsters) = world.monsters.get_mut(&map_index) {
                             if let Some(m) = monsters.iter_mut().find(|m| m.id == monster_id) {
                                 let old_hp = m.hp;
-                                if final_damage >= m.hp {
-                                    m.hp = 0;
-                                    m.target_session_id = Some(session_id);
-                                    (old_hp, 0, true)
-                                } else {
-                                    m.hp -= final_damage;
-                                    m.target_session_id = Some(session_id);
-                                    (final_damage, m.hp, false)
-                                }
+                                let dead = m.take_damage(final_damage);
+                                m.target_session_id = Some(session_id);
+                                (old_hp - m.hp, m.hp, dead)
                             } else {
                                 continue;
                             }

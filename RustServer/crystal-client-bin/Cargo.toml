@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-bevy = "0.14"
+crystal-game-model = { path = "../crystal-game-model" }
+bevy.workspace = true
 clap = { version = "4", features = ["derive"] }
 crystal-client-app = { path = "../crystal-client-app" }
 crystal-client-config = { path = "../crystal-client-config" }

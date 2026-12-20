@@ -9,16 +9,16 @@ use std::time::Duration;
 pub struct ReconnectStrategy {
     /// 最大重连次数（0 表示不限制）
     max_attempts: u32,
-    
+
     /// 当前重连次数
     current_attempts: u32,
-    
+
     /// 初始延迟（毫秒）
     initial_delay_ms: u64,
-    
+
     /// 最大延迟（毫秒）
     max_delay_ms: u64,
-    
+
     /// 延迟增长因子（指数退避）
     backoff_factor: f64,
 }
@@ -77,7 +77,8 @@ impl ReconnectStrategy {
 
     /// 检查是否应该重连
     pub fn should_reconnect(&self) -> bool {
-        self.max_attempts == 0 || self.current_attempts < self.max_attempts
+        self.max_delay_ms != 0
+            && (self.max_attempts == 0 || self.current_attempts < self.max_attempts)
     }
 
     /// 获取下一次重连的延迟时间
@@ -88,7 +89,7 @@ impl ReconnectStrategy {
 
         let delay_ms = (self.initial_delay_ms as f64
             * self.backoff_factor.powi(self.current_attempts as i32 - 1))
-            .min(self.max_delay_ms as f64) as u64;
+        .min(self.max_delay_ms as f64) as u64;
 
         Duration::from_millis(delay_ms)
     }
@@ -103,4 +104,12 @@ impl ReconnectStrategy {
         self.current_attempts
     }
 }
-
+#[cfg(test)]
+mod tests {
+    use super::ReconnectStrategy;
+    #[test]
+    fn disabled_is_not_an_infinite_retry_loop() {
+        assert!(!ReconnectStrategy::disabled().should_reconnect());
+        assert!(ReconnectStrategy::new(0, 100, 1000, 2.0).should_reconnect());
+    }
+}

@@ -3,6 +3,10 @@
 ###############################################################################
 * text=auto
 
+# Verbatim input from Crystal.Database. Line endings and trailing spaces are data.
+RustServer/crystal-server-core/tests/fixtures/jev/Envir/** binary
+RustServer/crystal-server-core/tests/fixtures/jev/Server.MirDB binary
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #

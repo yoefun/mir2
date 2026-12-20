@@ -1,4 +1,7 @@
-#[derive(Clone, Debug)]
+mod visibility;
+pub(crate) use visibility::NpcIndex;
+
+#[derive(Clone, Debug,Default)]
 pub struct NpcInfo {
     pub index: i32,
     pub file_name: String,

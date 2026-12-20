@@ -131,7 +131,7 @@ fn parse_item_task(
         return None;
     }
 
-    let split: Vec<&str> = line.split(' ').collect();
+    let split: Vec<&str> = line.split_whitespace().collect();
     if split.is_empty() {
         return None;
     }
@@ -159,7 +159,7 @@ fn parse_kill_task(
         return None;
     }
 
-    let split: Vec<&str> = line.split(' ').collect();
+    let split: Vec<&str> = line.split_whitespace().collect();
     if split.is_empty() {
         return None;
     }
@@ -184,7 +184,7 @@ fn parse_flag_task(line: &str) -> Option<QuestFlagTask> {
         return None;
     }
 
-    let split: Vec<&str> = line.split(' ').collect();
+    let split: Vec<&str> = line.split_whitespace().collect();
     if split.is_empty() {
         return None;
     }
@@ -211,7 +211,7 @@ fn parse_reward_lines(
         return;
     }
 
-    let split: Vec<&str> = line.split(' ').collect();
+    let split: Vec<&str> = line.split_whitespace().collect();
     if split.is_empty() {
         return;
     }
@@ -249,102 +249,75 @@ pub fn load_quest_text_data(
     monster_lookup: &impl Fn(&str) -> Option<i32>,
     translation_csv_path: Option<&Path>,
 ) -> io::Result<QuestTextData> {
+    parse_quest_text(quest_file,quest_index,item_lookup,monster_lookup,translation_csv_path,false)
+}
+
+/// 正常启动严格检查目标和奖励。保留公开读取接口的 C# 容错语义，用于对照原始导出。
+pub(crate) fn parse_quest_text(
+    quest_file: &Path,
+    quest_index:i32,
+    item_lookup:&impl Fn(&str)->Option<i32>,
+    monster_lookup:&impl Fn(&str)->Option<i32>,
+    translation_csv_path:Option<&Path>,
+    strict:bool,
+) -> io::Result<QuestTextData> {
     let mut data = QuestTextData::default();
 
     let lines = read_lines(quest_file)?;
 
-    let description_collect_key = "[@DESCRIPTION]";
-    let description_task_key = "[@TASKDESCRIPTION]";
-    let description_return_key = "[@RETURNDESCRIPTION]";
-    let description_completion_key = "[@COMPLETION]";
-    let carry_items_key = "[@CARRYITEMS]";
-    let kill_tasks_key = "[@KILLTASKS]";
-    let item_tasks_key = "[@ITEMTASKS]";
-    let flag_tasks_key = "[@FLAGTASKS]";
-    let fixed_rewards_key = "[@FIXEDREWARDS]";
-    let select_rewards_key = "[@SELECTREWARDS]";
-    let exp_reward_key = "[@EXPREWARD]";
-    let gold_reward_key = "[@GOLDREWARD]";
-    let credit_reward_key = "[@CREDITREWARD]";
-
-    let headers = vec![
-        description_collect_key,
-        description_task_key,
-        description_completion_key,
-        carry_items_key,
-        kill_tasks_key,
-        item_tasks_key,
-        flag_tasks_key,
-        fixed_rewards_key,
-        select_rewards_key,
-        exp_reward_key,
-        gold_reward_key,
-        credit_reward_key,
-        description_return_key,
-    ];
-
-    for header in headers {
-        for i in 0..lines.len() {
-            let line_upper = lines[i].to_ascii_uppercase();
-            if line_upper != header.to_ascii_uppercase() {
-                continue;
+    let mut header=String::new();
+    for line in lines {
+        let value=line.trim();
+        if value.starts_with('[') {
+            header=value.to_ascii_uppercase();
+            continue;
+        }
+        if value.starts_with("//") {
+            header.clear();
+            continue;
+        }
+        if value.is_empty(){ continue }
+        let invalid=||io::Error::new(io::ErrorKind::InvalidData,
+            format!("任务 {quest_index} {header} 引用无效或数量错误 {value}"));
+        match header.as_str() {
+            "[@DESCRIPTION]"=>data.description.push(line),
+            "[@TASKDESCRIPTION]"=>data.task_description.push(line),
+            "[@RETURNDESCRIPTION]"=>data.return_description.push(line),
+            "[@COMPLETION]"=>data.completion_description.push(line),
+            "[@CARRYITEMS]" | "[@ITEMTASKS]"=> {
+                if let Some(task)=parse_item_task(value,item_lookup).filter(|t|!strict || t.count>0) {
+                    if header=="[@CARRYITEMS]" {data.carry_items.push(task)}
+                    else {data.item_tasks.push(task)}
+                } else if strict {return Err(invalid())}
             }
-
-            for j in (i + 1)..lines.len() {
-                let inner = &lines[j];
-
-                if inner.starts_with('[') || inner.starts_with("//") {
-                    break;
-                }
-                if inner.is_empty() {
-                    continue;
-                }
-
-                match header {
-                    x if x.eq_ignore_ascii_case(description_collect_key) => data.description.push(inner.clone()),
-                    x if x.eq_ignore_ascii_case(description_task_key) => data.task_description.push(inner.clone()),
-                    x if x.eq_ignore_ascii_case(description_return_key) => data.return_description.push(inner.clone()),
-                    x if x.eq_ignore_ascii_case(description_completion_key) => {
-                        data.completion_description.push(inner.clone())
-                    }
-                    x if x.eq_ignore_ascii_case(carry_items_key) => {
-                        if let Some(t) = parse_item_task(inner, item_lookup) {
-                            data.carry_items.push(t);
-                        }
-                    }
-                    x if x.eq_ignore_ascii_case(kill_tasks_key) => {
-                        if let Some(t) = parse_kill_task(inner, monster_lookup) {
-                            data.kill_tasks.push(t);
-                        }
-                    }
-                    x if x.eq_ignore_ascii_case(item_tasks_key) => {
-                        if let Some(t) = parse_item_task(inner, item_lookup) {
-                            data.item_tasks.push(t);
-                        }
-                    }
-                    x if x.eq_ignore_ascii_case(flag_tasks_key) => {
-                        if let Some(t) = parse_flag_task(inner) {
-                            data.flag_tasks.push(t);
-                        }
-                    }
-                    x if x.eq_ignore_ascii_case(fixed_rewards_key) => {
-                        parse_reward_lines(&mut data.fixed_rewards, inner, item_lookup);
-                    }
-                    x if x.eq_ignore_ascii_case(select_rewards_key) => {
-                        parse_reward_lines(&mut data.select_rewards, inner, item_lookup);
-                    }
-                    x if x.eq_ignore_ascii_case(exp_reward_key) => {
-                        let _ = inner.parse::<u32>().map(|v| data.exp_reward = v);
-                    }
-                    x if x.eq_ignore_ascii_case(gold_reward_key) => {
-                        let _ = inner.parse::<u32>().map(|v| data.gold_reward = v);
-                    }
-                    x if x.eq_ignore_ascii_case(credit_reward_key) => {
-                        let _ = inner.parse::<u32>().map(|v| data.credit_reward = v);
-                    }
-                    _ => {}
+            "[@KILLTASKS]"=> {
+                if let Some(task)=parse_kill_task(value,monster_lookup).filter(|t|!strict || t.count>0) {
+                    data.kill_tasks.push(task);
+                } else if strict {return Err(invalid())}
+            }
+            "[@FLAGTASKS]"=> {
+                if let Some(task)=parse_flag_task(value){data.flag_tasks.push(task)}
+                else if strict {return Err(invalid())}
+            }
+            "[@FIXEDREWARDS]" | "[@SELECTREWARDS]"=> {
+                let list=if header=="[@FIXEDREWARDS]"{&mut data.fixed_rewards}else{&mut data.select_rewards};
+                let prev=list.len();
+                parse_reward_lines(list,value,item_lookup);
+                if strict && (list.len()==prev || list[prev..].iter().any(|r|r.count==0)){return Err(invalid())}
+            }
+            "[@EXPREWARD]" | "[@GOLDREWARD]" | "[@CREDITREWARD]"=> {
+                let reward=match value.parse::<u32>() {
+                    Ok(n)=>n,
+                    Err(_) if strict=>return Err(invalid()),
+                    Err(_)=>continue,
+                };
+                match header.as_str() {
+                    "[@EXPREWARD]"=>data.exp_reward=reward,
+                    "[@GOLDREWARD]"=>data.gold_reward=reward,
+                    _=>data.credit_reward=reward
                 }
             }
+            _=>{}
         }
     }
 

@@ -1,5 +1,4 @@
 use bevy::prelude::*;
-use bevy::input::keyboard::ReceivedCharacter;
 use crate::input::focus::{FocusState, FocusEvent};
 use crate::input::text_edit::update_text_input;
 use crate::widgets::button::{update_button_state, ButtonClicked};
@@ -19,7 +18,6 @@ impl Plugin for UiPlugin {
         // 注册事件
         app.add_event::<FocusEvent>();
         app.add_event::<ButtonClicked>();
-        app.add_event::<ReceivedCharacter>();
         
         // 添加系统
         app.add_systems(

@@ -10,6 +10,8 @@ mod client;
 mod events;
 mod reconnect;
 mod metrics;
+pub mod session;
+pub mod play;
 
 pub use client::NetClient;
 pub use events::NetEvent;
