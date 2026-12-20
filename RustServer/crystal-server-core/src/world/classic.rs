@@ -69,6 +69,7 @@ impl WorldDatabase {
             info.slots = 0;
             true
         });
+        let room_slots = encounters::slots_available(self);
         self.map_infos
             .retain(|map| !map.gt && classic::map_available(&map.file_name));
         routes::repair(&mut self.map_infos);
@@ -109,7 +110,12 @@ impl WorldDatabase {
                     "subjagationmanager" | "subjugationlead" | "bountyboard")
         });
         // 先确定刷怪和 NPC，筛出仍有来源的任务后再剔除失效任务物品的掉落。
-        let rewards = encounters::install(self);
+        let rewards = encounters::install(self, room_slots);
+        // 固定刷新点优先占格，防止赤月魔穴等地图的小怪先占住首领的唯一位置。
+        // 稳定排序保留同类刷新点顺序，respawn_index 及原表不变。
+        for map in &mut self.map_infos {
+            map.respawns.sort_by_key(|r| r.spread != 0);
+        }
         let active_npcs: HashSet<_> = self.npc_infos.iter().map(|npc| npc.index).collect();
         self.npc_books.retain(|id, _| active_npcs.contains(id));
         self.filter_quests(&self.item_infos.iter().map(|i| i.index).collect());

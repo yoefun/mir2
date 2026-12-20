@@ -486,3 +486,17 @@ fn blood_demon_and_red_moon_drop_warrior_and_taoist_rings_on_ground() {
     challenge(322, 430, false);
     challenge(324, 432, false);
 }
+
+#[test]
+fn six_shadow_bosses_drop_the_corresponding_armour_and_preserve_item_identity() {
+    for (boss, armour) in [
+        (17601, 343),
+        (17602, 344),
+        (17603, 345),
+        (17604, 346),
+        (17605, 347),
+        (17606, 348),
+    ] {
+        challenge(boss, armour, false);
+    }
+}

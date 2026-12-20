@@ -99,7 +99,7 @@ pub(crate) fn load(
             epoch: play.map_epoch,
             ..default()
         };
-        let Some(path) = options.map_path(&play.map.file) else {
+        let Some(path) = options.map_path(play.map.index, &play.map.file) else {
             link.report("此地图未开放");
             return;
         };

@@ -1752,6 +1752,7 @@ impl<P: WorldProvider> World<P> {
         let Some(info)=self.provider.get_monster_info(respawn.monster_index) else{return Vec::new()};
         let base_hp=info.stats.get(Stat::HP).max(1);
         let digging = Self::starts_underground(info.ai);
+        let opens_hole = info.ai == 24;
         let next_attack_time_ms = if info.ai == 13 {
             self.time_ms.saturating_add(Self::compute_monster_attack_delay_ms(info.attack_speed))
         } else { 0 };
@@ -1767,7 +1768,15 @@ impl<P: WorldProvider> World<P> {
         let mut fallback=None;
         let mut rng=thread_rng();
         for _ in 0..respawn.count{
-            let free=|x,y| map.valid_point(x,y) && (digging || !self.is_cell_blocked(map.info.index,x,y));
+            // 随机刷怪不堵住传送格。掘地怪仍能在需要洞口的传送格出土。
+            let free = |x, y| {
+                map.valid_point(x, y)
+                    && (digging || !self.is_cell_blocked(map.info.index, x, y))
+                    && (spread == 0
+                        || !map.info.movements.iter().any(|m| {
+                            (m.source_x, m.source_y) == (x, y) && !(m.need_hole && opens_hole)
+                        }))
+            };
             let target=(0..16).find_map(|_|{
                 let (x,y)=(rng.gen_range(x0..=x1),rng.gen_range(y0..=y1));
                 free(x,y).then_some((x,y))

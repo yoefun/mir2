@@ -138,6 +138,9 @@ fn red_moon_bosses_replace_quest_packs_and_have_one_origin_per_jewel() {
             })
             .collect();
         assert_eq!(places, [(room.index, 1)]);
+        // 定点首领不能排在可能占用其唯一刷新格的散布小怪之后。
+        let fixed = room.respawns.iter().take_while(|r| r.spread == 0);
+        assert!(fixed.into_iter().any(|r| r.monster_index == id));
         assert_eq!(
             room.respawns
                 .iter()
@@ -227,4 +230,107 @@ fn exclusive_loot_uses_content_keys_and_preserves_other_group_entries() {
     assert_eq!(g.drops.len(), 1);
     assert_eq!(g.drops[0].item_index, Some(221));
     assert_eq!(g.drops[0].chance, 7);
+}
+
+#[test]
+fn hidden_rooms_use_separate_routes_and_never_reenable_their_templates() {
+    use classic::rooms::ROOMS;
+    use crystal_server_core::stats::Stat;
+    let mut db = jev();
+    db.apply_classic_rules();
+    db.apply_classic_rules();
+    for r in ROOMS {
+        let room = db.get_map_info(r.index).unwrap();
+        assert_eq!(room.file_name, r.key);
+        assert_eq!(room.title, r.title);
+        assert_eq!(room.terrain_file(), r.terrain);
+        assert!(db.get_map_info_by_file_name(r.terrain).is_none());
+        assert!(room.no_mount && room.no_reincarnation && room.safe_zones.is_empty());
+        assert!(db.npc_infos.iter().all(|n| n.map_index != room.index));
+        let back = &room.movements[0];
+        let origin = db.get_map_info(back.dest_map_index).unwrap();
+        let doors: Vec<_> = origin
+            .movements
+            .iter()
+            .filter(|p| p.dest_map_index == r.index)
+            .collect();
+        assert_eq!(doors.len(), 1);
+        let door = doors[0];
+        assert_eq!(door.need_hole, r.index == 17600);
+        assert_ne!((door.source_x, door.source_y), (back.dest_x, back.dest_y));
+        assert_ne!((back.source_x, back.source_y), (door.dest_x, door.dest_y));
+        let boss = db.get_monster_info(r.index).unwrap();
+        assert!(!boss.can_tame && !boss.has_die_script && !boss.has_spawn_script);
+        if r.index == 17600 {
+            assert_eq!(boss.ai, 24);
+            assert_eq!(origin.file_name, "D717");
+            assert!(origin.respawns.iter().any(|s| s.monster_index == boss.index
+                && (s.location_x, s.location_y) == (door.source_x, door.source_y)
+                && s.count == 1
+                && s.spread == 0));
+            assert_eq!(
+                room.respawns
+                    .iter()
+                    .map(|s| s.monster_index)
+                    .collect::<HashSet<_>>(),
+                HashSet::from([156, 17607, 17608])
+            );
+        } else {
+            assert_eq!(room.respawns.len(), 1);
+            let spawn = &room.respawns[0];
+            assert_eq!(
+                (spawn.monster_index, spawn.count, spawn.delay),
+                (r.index, 1, 360)
+            );
+            assert_eq!(boss.stats.get(Stat::HP), 3000);
+            let suit = 343 + r.index - 17601;
+            assert!(boss
+                .drops
+                .iter()
+                .any(|d| d.item_index == Some(suit) && d.chance == 55));
+            assert!(boss
+                .drops
+                .iter()
+                .any(|d| d.item_index == Some(719) && d.chance == 1));
+            assert!(db
+                .monster_infos
+                .iter()
+                .all(|m| m.index == boss.index
+                    || !m.drops.iter().any(|d| d.item_index == Some(suit))));
+        }
+    }
+}
+
+#[test]
+fn incomplete_or_conflicting_custom_databases_keep_their_original_ids_and_routes() {
+    let original = jev();
+    for scenario in 0..4 {
+        let mut db = original.clone();
+        match scenario {
+            0 => db.monster_infos.retain(|m| m.name != "Shinsu1"),
+            1 => db.monster_infos[0].index = 17601,
+            2 => {
+                db.map_infos
+                    .iter_mut()
+                    .find(|m| m.file_name == "D10053")
+                    .unwrap()
+                    .index = 17602
+            }
+            _ => db.item_infos.retain(|i| i.index != 345),
+        }
+        db.apply_classic_rules();
+        assert!(db
+            .map_infos
+            .iter()
+            .all(|m| !m.file_name.starts_with("C176")));
+        assert!(db.monster_infos.iter().all(|m| m.name != "ShadowGreyApe"));
+        if scenario == 1 {
+            assert_eq!(
+                db.get_monster_info(17601).unwrap().name,
+                original.monster_infos[0].name
+            );
+        } else if scenario == 2 {
+            assert_eq!(db.get_map_info(17602).unwrap().file_name, "D10053");
+        }
+    }
 }

@@ -413,7 +413,7 @@ impl LoginConnection {
 
             let map = SMapInformation {
                 map_index: map_info_core.index,
-                file_name: map_info_core.file_name.clone(),
+                file_name: map_info_core.terrain_file().to_owned(),
                 title: map_info_core.title.clone(),
                 mini_map: map_info_core.mini_map,
                 big_map: map_info_core.big_map,

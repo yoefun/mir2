@@ -40,7 +40,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             continue;
         }
-        let included = classic::map_available(&path.file_stem().unwrap().to_string_lossy());
+        let file_name = path.file_stem().unwrap().to_string_lossy();
+        let included = classic::map_available(&file_name)
+            || classic::rooms::ROOMS
+                .iter()
+                .any(|r| r.terrain.eq_ignore_ascii_case(&file_name));
         let bytes = fs::read(&path)?;
         let t = Terrain::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         *counts.entry(format!("{:?}", t.format())).or_insert(0) += 1;

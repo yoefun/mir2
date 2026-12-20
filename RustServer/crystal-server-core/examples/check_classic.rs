@@ -7,6 +7,8 @@ mod dialogues;
 mod quests;
 #[path = "check_classic/routes.rs"]
 mod routes;
+#[path = "check_classic/runtime.rs"]
+mod runtime;
 use crystal_game_model::{
     classic,
     locale::{display, monster_labels, Kind},
@@ -56,13 +58,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut spawns = BTreeSet::new();
     let mut missing_maps = vec![];
-    for m in &data.map_infos {
+    // 同时列出停用的原始记录和运行时新增的独立经典房间。
+    for m in data.map_infos.iter().chain(
+        db.map_infos
+            .iter()
+            .filter(|m| data.get_map_info(m.index).is_none()),
+    ) {
         let active = db.get_map_info(m.index).is_some();
         let m = db.get_map_info(m.index).unwrap_or(m);
         if active {
             if !root
                 .join("Maps")
-                .join(format!("{}.map", m.file_name))
+                .join(format!("{}.map", m.terrain_file()))
                 .is_file()
             {
                 missing_maps.push(m.file_name.clone());
@@ -83,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &m.title,
             format!(
                 "{}\t{destinations:?}\t{:?}",
-                m.file_name,
+                m.terrain_file(),
                 m.respawns
                     .iter()
                     .map(|r| r.monster_index)
@@ -205,6 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     quests::audit(&db, output.as_deref())?;
     let moves = dialogues::audit(&db, output.as_deref())?;
     routes::audit(&db, &root, output.as_deref(), moves)?;
+    runtime::audit(&db, &root)?;
     let obtainable = db
         .obtainable_items(&spawns.iter().copied().collect())
         .into_iter()

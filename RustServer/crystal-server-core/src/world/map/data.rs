@@ -5,7 +5,7 @@ pub struct MapCell {
     pub attribute: CellAttribute,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct MapInfo {
     pub index: i32,
     pub file_name: String,
@@ -45,6 +45,15 @@ pub struct MapInfo {
     pub safe_zones: Vec<SafeZoneInfo>,
     pub respawns: Vec<RespawnInfo>,
     pub movements: Vec<MovementInfo>,
+}
+
+impl MapInfo {
+    /// 服务器按独立脚本键查找地图，读图和下发给客户端时才取地形文件名。
+    pub fn terrain_file(&self) -> &str {
+        crystal_game_model::classic::rooms::room(self.index)
+            .filter(|room| self.file_name == room.key)
+            .map_or(&self.file_name, |room| room.terrain)
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -553,7 +553,7 @@ impl LoginConnection {
                         if let Some(info) = self.world_db.get_map_info(map_index) {
                             let pkt = SMapChanged {
                                 map_index: info.index,
-                                file_name: info.file_name.clone(),
+                                file_name: info.terrain_file().to_owned(),
                                 title: info.title.clone(),
                                 mini_map: info.mini_map,
                                 big_map: info.big_map,

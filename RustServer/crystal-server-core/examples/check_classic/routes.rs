@@ -185,7 +185,7 @@ pub fn audit(
     let mut queue = Vec::new();
     for map in &db.map_infos {
         let terrain = Terrain::parse(fs::read(
-            root.join("Maps").join(format!("{}.map", map.file_name)),
+            root.join("Maps").join(format!("{}.map", map.terrain_file())),
         )?)?;
         let grid = Areas::scan(terrain);
         for zone in map.safe_zones.iter().filter(|s| s.start_point) {

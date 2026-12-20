@@ -1,6 +1,6 @@
 //! 从最终生效的物品、掉落和刷新表反查每件首领装备，包含嵌套掉落组。
 use crystal_game_model::locale::{display, Kind};
-use crystal_server_core::world::{WorldDatabase, WorldProvider};
+use crystal_server_core::world::WorldDatabase;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
@@ -40,6 +40,12 @@ pub fn audit(
             13,
             &["天尊头盔", "天尊项链", "天尊手镯", "天尊戒指"],
         ),
+        ("C17601", "ShadowRedApe", 0, &["天魔神甲"]),
+        ("C17602", "ShadowBoneElite", 0, &["圣战宝甲"]),
+        ("C17603", "ShadowBoneLord", 30, &["法神披风"]),
+        ("C17604", "ShadowDarkDevil", 20, &["霓裳羽衣"]),
+        ("C17605", "ShadowGreyApe", 0, &["天尊道袍"]),
+        ("C17606", "ShadowWoomaTaurus", 11, &["天师长袍"]),
     ] {
         let monster = db
             .monster_infos

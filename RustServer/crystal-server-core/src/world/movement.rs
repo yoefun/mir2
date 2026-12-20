@@ -61,10 +61,7 @@ impl<P: WorldProvider> World<P> {
                         return false;
                     }
 
-                    // NeedHole: in C# this requires a DigOutZombie/DigOutArmadillo
-                    // spell object on the source cell. The Rust core does not yet
-                    // track map spell instances, so we conservatively treat this as
-                    // unsatisfied and skip such movements for now.
+                    // 只有出土怪物创建的洞口仍在此格时，才能进入尸王殿或桃源之门。
                     if m.need_hole {
                         if !self.cell_has_hole_spell(current_map_index, m.source_x, m.source_y) {
                             tracing::debug!(

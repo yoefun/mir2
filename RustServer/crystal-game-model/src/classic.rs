@@ -122,6 +122,7 @@ pub fn owns_skill(class: u8, spell: u8) -> bool {
 }
 
 pub(crate) mod catalog;
+pub mod rooms;
 pub use catalog::{item_available, map_available, map_title};
 
 pub fn blocked_command(raw: &str) -> bool {

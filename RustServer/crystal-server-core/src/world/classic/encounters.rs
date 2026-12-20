@@ -3,7 +3,10 @@ use super::{filter_drops, DropInfo, WorldDatabase};
 use crate::world::map::{MapInfo, RespawnInfo};
 use std::collections::HashSet;
 
+mod armour;
 mod red_moon;
+
+pub(super) use armour::slots_available;
 
 pub(super) struct Exclusive {
     monster: i32,
@@ -11,9 +14,12 @@ pub(super) struct Exclusive {
     chance: i32,
 }
 
-pub(super) fn install(db: &mut WorldDatabase) -> Vec<Exclusive> {
+pub(super) fn install(db: &mut WorldDatabase, room_slots: bool) -> Vec<Exclusive> {
     let mut rewards = Vec::new();
     red_moon::install(db, &mut rewards);
+    if room_slots {
+        armour::install(db, &mut rewards);
+    }
     rewards
 }
 

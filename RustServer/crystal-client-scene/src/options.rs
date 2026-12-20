@@ -39,8 +39,8 @@ impl ClientOptions {
         "Data".into()
     }
 
-    pub(crate) fn map_path(&self, file: &str) -> Option<PathBuf> {
-        if !crystal_game_model::classic::map_available(file) {
+    pub(crate) fn map_path(&self, index: i32, file: &str) -> Option<PathBuf> {
+        if !crystal_game_model::classic::rooms::terrain_allowed(index, file) {
             return None;
         }
         let name = format!("{file}.map");

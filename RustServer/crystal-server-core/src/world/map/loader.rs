@@ -8,7 +8,7 @@ pub use crystal_game_model::terrain::MapFormat;
 use crystal_game_model::terrain::Terrain;
 
 pub fn load_map_from_file(info: MapInfo, map_dir: &Path) -> io::Result<Map> {
-    let path = map_dir.join(format!("{}.map", info.file_name));
+    let path = map_dir.join(format!("{}.map", info.terrain_file()));
     let bytes = content::read_bytes(&path)?;
     load_map_from_bytes(info, &bytes)
 }
