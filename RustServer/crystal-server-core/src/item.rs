@@ -69,6 +69,17 @@ pub fn decode_item_slots(data: Vec<Option<Vec<u8>>>) -> io::Result<Vec<Option<Us
     Ok(out)
 }
 
+/// 堆叠只改变数量和实例编号。期限、绑定、持久、来源和附加属性必须完全一致。
+pub(crate) fn same_stack(a: &UserItemData, b: &UserItemData) -> bool {
+    if a.item_index != b.item_index || a.slots.iter().any(Option::is_some) {
+        return false;
+    }
+    let mut copy = a.clone();
+    copy.unique_id = b.unique_id;
+    copy.count = b.count;
+    &copy == b
+}
+
 pub fn create_fresh_user_item(info: &ItemInfoData, unique_id: u64, count: u16) -> UserItemData {
     UserItemData {
         unique_id,

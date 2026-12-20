@@ -260,7 +260,7 @@ pub fn setup_config() -> &'static SetupConfig {
     &SETUP_CONFIG
 }
 
-fn load_setup_config(path: &Path) -> SetupConfig {
+pub(crate) fn load_setup_config(path: &Path) -> SetupConfig {
     let mut cfg = SetupConfig::default();
 
     let text = match content::read_to_string(path) {

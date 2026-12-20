@@ -18,7 +18,7 @@ use crate::item::create_fresh_user_item;
 use crate::quest::{QuestId, QuestProgress, QuestType};
 use crate::world::config::WorldConfig;
 use crate::world::map::{self};
-use crate::world::map_item::MapItem;
+use crate::world::map_item::{LootConfig, MapLoot};
 use crate::world::magic::UserMagic;
 use crate::world::monster::MonsterInstance;
 use crate::world::monster_runtime::RespawnRuntime;
@@ -190,18 +190,6 @@ pub enum WorldCommand {
         target_id: u32,
         x: i32,
         y: i32,
-    },
-    DropItem {
-        session_id: SessionId,
-        unique_id: u64,
-        count: u16,
-    },
-    DropGold {
-        session_id: SessionId,
-        amount: u32,
-    },
-    PickUp {
-        session_id: SessionId,
     },
     Teleport {
         session_id: SessionId,
@@ -633,7 +621,8 @@ pub struct World<P: WorldProvider> {
     pub(super) carcasses: HashMap<u64, super::harvest::Carcass>,
     pub(crate) next_monster_id: u64,
     /// Items and gold currently present on maps, keyed by map_index.
-    pub(crate) map_items: HashMap<i32, Vec<MapItem>>,
+    pub(super) map_items: HashMap<i32, MapLoot>,
+    pub(super) loot_config: LootConfig,
     pub(crate) next_map_item_id: u64,
     pub(crate) npc_index: super::npc::NpcIndex,
     pub(crate) occupancy: HashMap<i32, HashMap<(i32, i32), CellOccupants>>,
@@ -695,6 +684,7 @@ impl<P: WorldProvider> World<P> {
             sabuk,
             started_at_ms:chrono::Utc::now().timestamp_millis(),
             refine_config,
+            loot_config: LootConfig::load(&config.map_path),
             mining: super::mining::Mining::new(mines),
             npc_index,
             provider,
@@ -1056,14 +1046,7 @@ impl<P: WorldProvider> World<P> {
                 return true;
             }
         }
-
-        // Derive a unique_id for the crafted stack. For now we reuse the
-        // session_id + next_map_item_id pattern used by dropped items so that
-        // crafted items remain distinct from existing inventory entries.
-        let unique_id: u64 = {
-            let map_item_id = self.next_map_item_id;
-            ((session_id as u64) << 32) | (map_item_id & 0xFFFF_FFFF)
-        };
+        let unique_id = crate::item::next_item_id();
 
         let mut item = create_fresh_user_item(&item_info, unique_id, total_count as u16);
         item.is_shop_item = false;
@@ -2208,11 +2191,7 @@ impl<P: WorldProvider> World<P> {
     }
 
     /// Roll back all items currently present in a player's trade grid back to
-    /// their own inventory where possible. When the inventory is full and no
-    /// suitable slot can be found, any remaining items are dropped on the
-    /// ground near the player using the same drop location search as
-    /// WorldCommand::DropItem. This is used by TradeCancel to ensure that
-    /// trade items are not lost when a trade is aborted.
+    /// their own inventory where possible. Aborted trades use the same drop rules as other items.
     pub fn rollback_trade_items_for_player(
         &mut self,
         session_id: SessionId,
@@ -2249,48 +2228,9 @@ impl<P: WorldProvider> World<P> {
             return;
         }
 
-        if overflow.is_empty() {
-            return;
-        }
-
-        // For any items that could not be placed back into the inventory,
-        // fall back to dropping them on the ground near the player. This
-        // mirrors the general ItemDropped behaviour so that items remain
-        // recoverable instead of being silently lost.
         for item in overflow {
-            let info = match self.provider.get_item_info(item.item_index) {
-                Some(i) => i,
-                None => continue,
-            };
-
-            if let Some((dx, dy)) = self.find_drop_location(map_index, px, py, 4) {
-                let entry = self.map_items.entry(map_index).or_default();
-                let map_item_id = self.next_map_item_id;
-                self.next_map_item_id = self.next_map_item_id.wrapping_add(1);
-
-                // Match the default 5 minute timeout used for other dropped
-                // items.
-                let item_timeout_ms: i64 = 300_000;
-                entry.push(MapItem {
-                    id: map_item_id,
-                    map_index,
-                    x: dx,
-                    y: dy,
-                    item_index: Some(info.index),
-                    gold: 0,
-                    count: item.count,
-                    item: Some(item.clone()),
-                    expire_time_ms: self.time_ms + item_timeout_ms,
-                });
-
-                events.push(WorldEvent::ItemDropped {
-                    object_id: map_item_id,
-                    map_index,
-                    x: dx,
-                    y: dy,
-                    item_index: info.index,
-                    count: item.count,
-                });
+            if let Some(pos) = self.find_drop_location(map_index, px, py, 4) {
+                events.push(self.place_player_item(map_index, pos, item, false));
             }
         }
     }
@@ -2897,15 +2837,7 @@ impl<P: WorldProvider> World<P> {
                         continue;
                     }
 
-                    // Count existing map items on this tile for stack-size
-                    // enforcement and best-cell selection.
-                    let mut count: usize = 0;
-                    if let Some(items) = items_on_map {
-                        for mi in items.iter().filter(|mi| mi.x == x && mi.y == y) {
-                            let _ = mi;
-                            count = count.saturating_add(1);
-                        }
-                    }
+                    let count = items_on_map.map_or(0, |items| items.count_at(x, y));
 
                     // Match C# Settings.DropStackSize default of 5.
                     const DROP_STACK_SIZE: usize = 5;
@@ -3437,369 +3369,6 @@ impl<P: WorldProvider> World<P> {
                 self.handle_magic_command(
                     session_id, spell, direction, target_id, x, y, spell_target_lock, &mut events,
                 );
-            }
-            WorldCommand::DropGold {
-                session_id,
-                amount,
-            } => {
-                if amount == 0 {
-                    return events;
-                }
-
-                let (map_index, px, py) = match self.players.get(&session_id) {
-                    Some(p) => (p.map_index, p.x, p.y),
-                    None => return events,
-                };
-
-                // Gold is stored in CharacterStats, not PlayerState
-                // We need to access it through the account store
-                // For now, we'll skip the gold check here and let the connection layer handle it
-                // The connection layer already checks gold before calling DropGold
-
-                // Create gold drop on ground
-                // Mirror C# PlayerObject.DropGold: create ItemObject with gold amount
-                // For large amounts, split into multiple drops (Settings.MaxDropGold)
-                const MAX_DROP_GOLD: u32 = 10_000_000; // Default max drop gold per stack
-                let drop_count = if amount <= MAX_DROP_GOLD {
-                    1
-                } else {
-                    amount.div_ceil(MAX_DROP_GOLD)
-                };
-
-                for i in 0..drop_count {
-                    let drop_amount = if i == drop_count - 1 {
-                        amount - i * MAX_DROP_GOLD
-                    } else {
-                        MAX_DROP_GOLD
-                    };
-
-                    if drop_amount == 0 {
-                        continue;
-                    }
-
-                    // Find drop location
-                    let (drop_x, drop_y) = match self.find_drop_location(map_index, px, py, 5) {
-                        Some(pos) => pos,
-                        None => continue,
-                    };
-
-                    // Create MapItem for gold
-                    let entry = self.map_items.entry(map_index).or_default();
-                    let map_item_id = self.next_map_item_id;
-                    self.next_map_item_id = self.next_map_item_id.wrapping_add(1);
-
-                    // Gold expires after 5 minutes
-                    let item_timeout_ms: i64 = 300_000;
-                    entry.push(MapItem {
-                        id: map_item_id,
-                        map_index,
-                        x: drop_x,
-                        y: drop_y,
-                        item_index: None,
-                        gold: drop_amount,
-                        count: 0,
-                        item: None,
-                        expire_time_ms: self.time_ms + item_timeout_ms,
-                    });
-
-                    events.push(WorldEvent::GoldDropped {
-                        object_id: map_item_id,
-                        map_index,
-                        x: drop_x,
-                        y: drop_y,
-                        gold: drop_amount,
-                    });
-                }
-            }
-            WorldCommand::DropItem {
-                session_id,
-                unique_id,
-                count,
-            } => {
-                if count == 0 {
-                    return events;
-                }
-
-                let (map_index, px, py) = match self.players.get(&session_id) {
-                    Some(p) => (p.map_index, p.x, p.y),
-                    None => return events,
-                };
-
-                // Respect map-level NoThrowItem flag, mirroring
-                // C# PlayerObject.DropItem which rejects drops on such maps.
-                if let Some(map_info) = self.provider.get_map_info(map_index) {
-                    if map_info.no_throw_item {
-                        return events;
-                    }
-                }
-
-                let player = match self.players.get_mut(&session_id) {
-                    Some(p) => p,
-                    None => return events,
-                };
-
-                let inv_index = match player
-                    .inventory
-                    .slots
-                    .iter()
-                    .position(|s| s.as_ref().map(|i| i.unique_id) == Some(unique_id))
-                {
-                    Some(idx) => idx,
-                    None => return events,
-                };
-
-                let item_in_slot = match player.inventory.slots[inv_index].clone() {
-                    Some(it) => it,
-                    None => return events,
-                };
-
-                if count as u32 > item_in_slot.count as u32 {
-                    return events;
-                }
-
-                // Look up the ItemInfo so we can obtain the base index and
-                // binding flags.
-                let info = match self.provider.get_item_info(item_in_slot.item_index) {
-                    Some(i) => i,
-                    None => return events,
-                };
-
-                const BIND_DONT_DROP: i16 = 0x0002;
-                const BIND_DESTROY_ON_DROP: i16 = 0x0080;
-
-                // Mirror C# BindMode.DontDrop and rental BindingFlags.DontDrop
-                // checks: when set, the item cannot be dropped at all.
-                if (info.bind & BIND_DONT_DROP) != 0 {
-                    return events;
-                }
-                if let Some(rental) = item_in_slot.rental_information.as_ref() {
-                    if (rental.binding_flags & BIND_DONT_DROP) != 0 {
-                        return events;
-                    }
-                }
-
-                // DestroyOnDrop: dropping this item removes it from the
-                // inventory but does not create a ground item, mirroring the
-                // C# behaviour where DropItem(temp) is skipped when the flag
-                // is present.
-                let destroy_on_drop = (info.bind & BIND_DESTROY_ON_DROP) != 0
-                    || item_in_slot
-                        .rental_information
-                        .as_ref()
-                        .map_or(false, |r| (r.binding_flags & BIND_DESTROY_ON_DROP) != 0);
-
-                // Decide which UserItemData should be placed on the ground:
-                // - Full-stack drop: move the existing item (preserving all
-                //   properties and UniqueID), matching C# DropItem(temp).
-                // - Partial-stack drop: keep a reduced stack in inventory and
-                //   create a fresh UserItemData for the dropped portion,
-                //   matching C# temp2 = Envir.CreateFreshItem(temp.Info).
-                let mut dropped_item: Option<UserItemData> = None;
-
-                if count as u16 == item_in_slot.count {
-                    // Full-stack: remove from inventory entirely.
-                    player.inventory.slots[inv_index] = None;
-                    if !destroy_on_drop {
-                        dropped_item = Some(item_in_slot);
-                    }
-                } else {
-                    // Partial-stack: keep remaining portion in inventory.
-                    let mut remaining = item_in_slot.clone();
-                    remaining.count = remaining.count.saturating_sub(count);
-                    player.inventory.slots[inv_index] = Some(remaining);
-
-                    if !destroy_on_drop {
-                        // Fresh dropped stack with a derived unique_id so it
-                        // remains distinct from existing items, mirroring the
-                        // spirit of C# Envir.CreateFreshItem.
-                        let unique_id=crate::item::next_item_id();
-                        let fresh = create_fresh_user_item(info, unique_id, count);
-                        dropped_item = Some(fresh);
-                    }
-                }
-
-                let dropped_item = match dropped_item {
-                    Some(it) => it,
-                    None => {
-                        // DestroyOnDrop consumed the item without creating a
-                        // ground object.
-                        return events;
-                    }
-                };
-
-                // Use a C#-style ItemObject.Drop search to find a nearby
-                // valid tile for the dropped stack, matching Settings.DropRange
-                // (4) for the search radius.
-                let (drop_x, drop_y) = match self.find_drop_location(map_index, px, py, 4) {
-                    Some(pos) => pos,
-                    None => return events,
-                };
-
-                // Create a new MapItem representing the dropped stack.
-                let entry = self.map_items.entry(map_index).or_default();
-                let map_item_id = self.next_map_item_id;
-                self.next_map_item_id = self.next_map_item_id.wrapping_add(1);
-
-                // Set expire time: default 5 minutes (300000 ms) after drop,
-                // mirroring C# Settings.ItemTimeOut * Settings.Minute behavior.
-                let item_timeout_ms: i64 = 300_000; // 5 minutes
-                entry.push(MapItem {
-                    id: map_item_id,
-                    map_index,
-                    x: drop_x,
-                    y: drop_y,
-                    item_index: Some(info.index),
-                    gold: 0,
-                    count: dropped_item.count,
-                    item: Some(dropped_item.clone()),
-                    expire_time_ms: self.time_ms + item_timeout_ms,
-                });
-
-                events.push(WorldEvent::ItemDropped {
-                    object_id: map_item_id,
-                    map_index,
-                    x: drop_x,
-                    y: drop_y,
-                    item_index: info.index,
-                    count: dropped_item.count,
-                });
-            }
-            WorldCommand::PickUp { session_id } => {
-                if let Some(player) = self.players.get(&session_id).cloned() {
-                    let map_index = player.map_index;
-                    let px = player.x;
-                    let py = player.y;
-
-                    let maybe_item = self
-                        .map_items
-                        .get(&map_index)
-                        .and_then(|items| {
-                            items
-                                .iter()
-                                .find(|mi| mi.x == px && mi.y == py)
-                                .cloned()
-                        });
-
-                    if let Some(map_item) = maybe_item {
-                        if map_item.gold > 0 && map_item.item_index.is_none() {
-                            tracing::debug!(
-                                "[pickup] gold map_item: session={} map={} pos=({}, {}) object_id={} gold={}",
-                                session_id,
-                                map_index,
-                                map_item.x,
-                                map_item.y,
-                                map_item.id,
-                                map_item.gold
-                            );
-
-                            if map_item.gold > 0 {
-                                events.push(WorldEvent::PlayerGainedGold {
-                                    session_id,
-                                    amount: map_item.gold,
-                                });
-                            }
-
-                            if let Some(items) = self.map_items.get_mut(&map_index) {
-                                if let Some(pos) =
-                                    items.iter().position(|mi| mi.id == map_item.id)
-                                {
-                                    items.swap_remove(pos);
-                                }
-                            }
-
-                            tracing::trace!(
-                                "[pickup] MapItemRemoved queued: object_id={} map={} pos=({}, {})",
-                                map_item.id,
-                                map_index,
-                                map_item.x,
-                                map_item.y
-                            );
-
-                            events.push(WorldEvent::MapItemRemoved {
-                                object_id: map_item.id,
-                                map_index,
-                                x: map_item.x,
-                                y: map_item.y,
-                            });
-                        } else if let Some(item_index) = map_item.item_index {
-                            // Prefer to reuse the full UserItemData stored on
-                            // the map item when available so that dropping and
-                            // picking up a full item preserves all of its
-                            // properties and UniqueID, mirroring C#
-                            // ItemObject behaviour. Fall back to creating a
-                            // fresh item only when no item payload was stored
-                            // (e.g. older map entries or simple monster drops).
-                            let user_item = if let Some(item) = map_item.item.clone() {
-                                item
-                            } else {
-                                let info = match self.provider.get_item_info(item_index) {
-                                    Some(i) => i,
-                                    None => return events,
-                                };
-                                let count = if map_item.count == 0 {
-                                    1
-                                } else {
-                                    map_item.count
-                                };
-                                let unique_id=crate::item::next_item_id();
-                                create_fresh_user_item(info, unique_id, count)
-                            };
-
-                            // Choose an inventory slot based on item type so
-                            // that consumables go to the belt quick-slots and
-                            // equipment/general items go to the main bag
-                            // first, mirroring the C# AddItem logic.
-                            let info = match self
-                                .provider
-                                .get_item_info(user_item.item_index)
-                            {
-                                Some(i) => i.clone(),
-                                None => return events,
-                            };
-
-                            let placed = if info.item_type==34 {
-                                self.grant_quest_drop(session_id,info.index)
-                            } else if let Some(player_state) =
-                                self.players.get_mut(&session_id)
-                            {
-                                if let Some(slot) =
-                                    Self::pickup_slot_for_item(player_state, &info)
-                                {
-                                    player_state.inventory.slots[slot] =
-                                        Some(user_item.clone());
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-
-                            if placed {
-                                if let Some(items) =
-                                    self.map_items.get_mut(&map_index)
-                                {
-                                    if let Some(pos) = items
-                                        .iter()
-                                        .position(|mi| mi.id == map_item.id)
-                                    {
-                                        items.swap_remove(pos);
-                                    }
-                                }
-
-                                if info.item_type!=34 {
-                                    events.push(WorldEvent::PlayerGainedItem {session_id,item:user_item});
-                                }
-                                events.push(WorldEvent::MapItemRemoved {
-                                    object_id: map_item.id,
-                                    map_index,
-                                    x: map_item.x,
-                                    y: map_item.y,
-                                });
-                            }
-                        }
-                    }
-                }
             }
             WorldCommand::Teleport { session_id, map_index, x, y } => {
                 if self.teleport_target(session_id, map_index, Some((x,y))).is_none() {

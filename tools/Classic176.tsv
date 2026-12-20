@@ -143,3 +143,13 @@ PK	和平模式、非法模式与安全区	connection::tests::skills::duel::peac
 背包	快捷栏优先级和剩余空格	inventory::split_prefers_the_correct_quick_slots_before_bag_fallback
 协议	仓库编号、拆分双回包和合并字节顺序	item::stack::split_and_merge_follow_dotnet_grid_ids_acknowledgements_and_optional_items
 界面	背包按钮、拆分数量、回车和物品替换保护	tests::bag_buttons_check_split_amount_enter_and_replaced_items_before_a_move
+掉落	晚到、跨图折返与拾取移除只发一次	connection::tests::skills::loot::drop_late_arrival_map_reentry_and_pickup_are_visible_once_to_each_viewer
+掉落	死亡、英雄、绑定、数量、禁丢地图和丢弃销毁	connection::tests::skills::loot::drop_rejects_dead_hero_bound_bad_count_and_forbidden_maps_and_consumes_destroy_only_items
+掉落	保存失败不丢失不复制并允许重试	connection::tests::skills::loot::failed_drop_or_pickup_cannot_publish_a_duplicate_or_erase_the_ground_item
+掉落	满包时略过不完整合并、同格取金和叠满	connection::tests::skills::loot::full_bag_skips_a_partial_stack_without_duplicate_items_and_takes_gold_on_the_same_tile
+掉落	金币落库、超额拒绝、重试和重登	connection::tests::skills::loot::gold_is_saved_before_publication_refuses_overflow_and_can_be_retried
+掉落	怪物掉落一分钟保护与同队共享	connection::tests::skills::loot::monster_loot_excludes_strangers_for_a_minute_but_never_locks_out_party_members
+掉落	按分钟读取物品超时并只移除一次	connection::tests::skills::loot::setup_item_timeout_is_measured_in_minutes_and_expiry_removes_one_object
+掉落	无可用落点时保留道具和金币	connection::tests::skills::loot::unavailable_landing_cell_never_spends_gold_or_removes_an_item
+界面	丢弃金币确认和修改金额后重新确认	tests::dropping_currency_confirms_the_actual_amount_again_after_an_edit
+掉落	死亡掉落与普通物品独立过期	world::map_item::player_death_loot_survives_ordinary_expiry_without_resetting_earlier_deadlines

@@ -35,6 +35,7 @@ pub enum Action {
     Arrange(ItemGrid, usize, ItemGrid, usize),
     Split(ItemGrid, usize, u16),
     Drop(usize),
+    DropGold(u32),
     Store(usize),
     Take(usize),
     Call(String),
@@ -473,6 +474,12 @@ impl Play {
                     to: to as i32,
                 }
                 .encode()?
+            }
+            DropGold(amount) => {
+                if amount == 0 || amount > user.gold {
+                    return Err(invalid("金币不足或数量无效"));
+                }
+                CDropGold { amount }.encode()?
             }
             Drop(idx) => CDropItem {
                 unique_id: item(idx)?.unique_id,

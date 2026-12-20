@@ -296,7 +296,6 @@ impl Pair {
         };
         crate::tick::dispatch(
             &self.server.world,
-            &self.server.world_db,
             &self.server.outboxes,
             events,
         );

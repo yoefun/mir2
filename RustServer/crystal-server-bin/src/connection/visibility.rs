@@ -126,12 +126,13 @@ impl LoginConnection {
         if self.current_map_index == 0 { return; }
         let range = Self::DATA_RANGE;
         let map_index = self.current_map_index;
-        let (now_ms,visible_monster_ids,added,npcs,effects)={
+        let (now_ms,visible_monster_ids,added,npcs,effects,loot)={
             let world=self.world.lock().unwrap();
             let (visible,added)=world.monster_view_changes(self.session_id,range as u32,&self.known_monsters);
             (world.current_time_ms(),visible,added,
                 world.npc_indices_in_view(self.session_id,range as u32),
-                world.ground_in_view(self.session_id,range as u32))
+                world.ground_in_view(self.session_id,range as u32),
+             self.loot_view.changes(&world,self.session_id,range as u32))
         };
 
         for (monster, revealed) in &added {
@@ -246,6 +247,7 @@ impl LoginConnection {
             if let Ok(raw) = pkt.encode() { out.push(Self::encode_raw(raw)); }
         }
         self.sync_ground(effects,out);
+        self.send_loot(loot, out);
         self.known_monsters = visible_monster_ids;
 
         // NPCs in view.

@@ -312,6 +312,8 @@ pub(crate) fn keyboard(
     if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
         if front.items.splitting && front.focus == Some(Field::Amount) {
             send.send(Click::Item(super::dialogs::inventory::Command::Confirm));
+        } else if front.items.coins == Some(0) && front.focus == Some(Field::Amount) {
+            send.send(Click::Item(super::dialogs::inventory::Command::Gold));
         } else if front.focus == Some(Field::Account) {
             send.send(Click::Focus(Field::Password));
         } else if front.mode == Mode::Game && front.focus.is_none() {
@@ -445,7 +447,7 @@ pub(crate) fn act(
                         }
                     }
                     Mode::Game => {
-                        if front.items.source.is_some() {
+                        if front.items.source.is_some() || front.items.coins.is_some() {
                             front.reset_items();
                             front.popup_dirty = true;
                         } else if front.focus.take().is_some() {

@@ -1,6 +1,6 @@
 //! 将 Bevy 固定帧产生的事件交给连接层。整个批次使用同一份视野，写队列时不持有世界锁。
 use crate::connection::{outbox::Outbox, LoginConnection, Outboxes};
-use crystal_server_core::world::{SessionId, World, WorldDatabase, WorldEvent, WorldProvider};
+use crystal_server_core::world::{SessionId, World, WorldDatabase, WorldEvent};
 use crystal_shared_proto::{
     magic::{SObjectEffect, SObjectRangeAttack},
     packet::RawPacket,
@@ -127,7 +127,7 @@ impl Batch {
         );
     }
 
-    fn event(&mut self, w: &Game, db: &WorldDatabase, event: WorldEvent) {
+    fn event(&mut self, w: &Game, event: WorldEvent) {
         use WorldEvent::*;
         let near = |map, x, y| w.sessions_in_range_for_map(map, x, y, LoginConnection::DATA_RANGE);
         match event {
@@ -307,67 +307,18 @@ impl Batch {
                 SObjectHidden { object_id, hidden }.encode(),
             ),
             ItemDropped {
-                object_id,
-                map_index,
-                x,
-                y,
-                item_index,
-                count,
+                map_index, x, y, ..
+            }
+            | GoldDropped {
+                map_index, x, y, ..
+            }
+            | MapItemRemoved {
+                map_index, x, y, ..
             } => {
-                if count == 0 {
-                    return;
+                for sid in near(map_index, x, y) {
+                    self.0.entry(sid).or_default().loot();
                 }
-                let Some(info) = db.get_item_info(item_index) else {
-                    return;
-                };
-                let mut name = info.friendly_name();
-                if count > 1 {
-                    name.push_str(&format!(" ({count})"));
-                }
-                self.many(
-                    &near(map_index, x, y),
-                    SObjectItem {
-                        object_id: object_id as u32,
-                        name,
-                        name_colour_argb: LoginConnection::item_name_colour_for_grade(info.grade),
-                        location_x: x,
-                        location_y: y,
-                        image: info.image,
-                        grade: info.grade,
-                    }
-                    .encode(),
-                );
             }
-            GoldDropped {
-                object_id,
-                map_index,
-                x,
-                y,
-                gold,
-            } if gold > 0 => {
-                self.many(
-                    &near(map_index, x, y),
-                    SObjectGold {
-                        object_id: object_id as u32,
-                        gold,
-                        location_x: x,
-                        location_y: y,
-                    }
-                    .encode(),
-                );
-            }
-            MapItemRemoved {
-                object_id,
-                map_index,
-                x,
-                y,
-            } => self.many(
-                &near(map_index, x, y),
-                SObjectRemove {
-                    object_id: object_id as u32,
-                }
-                .encode(),
-            ),
             ObjectAttack {
                 session_id,
                 map_index,
@@ -638,7 +589,6 @@ impl Batch {
             // 地面法术由连接可见性差量同步。其余为即时指令回复或未开放的扩展。
             MapSpellAdded { .. }
             | MapSpellRemoved { .. }
-            | GoldDropped { .. }
             | UserDash { .. }
             | UserDashFail { .. }
             | ObjectMagic { .. }
@@ -652,12 +602,7 @@ impl Batch {
     }
 }
 
-pub(crate) fn dispatch(
-    world: &Mutex<Game>,
-    db: &WorldDatabase,
-    boxes: &Outboxes,
-    events: Vec<WorldEvent>,
-) {
+pub(crate) fn dispatch(world: &Mutex<Game>, boxes: &Outboxes, events: Vec<WorldEvent>) {
     if events.is_empty() {
         return;
     }
@@ -665,7 +610,7 @@ pub(crate) fn dispatch(
     {
         let w = world.lock().unwrap();
         for e in events {
-            batch.event(&w, db, e);
+            batch.event(&w, e);
         }
     }
     batch.enqueue(boxes);
@@ -674,13 +619,12 @@ pub(crate) fn dispatch(
 /// 同步命令也使用固定帧的可见性和收件人规则。返回本连接的回包以保持原有顺序。
 pub(crate) fn immediate(
     world: &Mutex<Game>,
-    db: &WorldDatabase,
     boxes: &Outboxes,
     sid: u32,
     event: WorldEvent,
 ) -> Outbox {
     let mut batch = Batch::default();
-    batch.event(&world.lock().unwrap(), db, event);
+    batch.event(&world.lock().unwrap(), event);
     let local = batch.0.remove(&sid).unwrap_or_default();
     batch.enqueue(boxes);
     local

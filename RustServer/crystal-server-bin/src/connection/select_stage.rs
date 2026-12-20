@@ -575,6 +575,7 @@ impl LoginConnection {
             self.send_safezone_border_spells(map_info_core.index, out);
             self.known_monsters.clear();
             self.known_ground.clear();
+            self.loot_view.reset();
             self.known_npcs.clear();
             self.known_players.clear();
             self.known_heroes.clear();

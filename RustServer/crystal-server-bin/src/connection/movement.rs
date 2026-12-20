@@ -5,7 +5,6 @@ use rand::{thread_rng, Rng};
 use crystal_shared_proto::login::{
     CAttack,
     CChangeTrade,
-    CPickUp,
     CRangeAttack,
     CTownRevive,
     CTurn,
@@ -546,6 +545,7 @@ impl LoginConnection {
                         self.pending_moves.clear();
                         self.known_monsters.clear();
                         self.known_ground.clear();
+                        self.loot_view.reset();
                         self.known_npcs.clear();
                         self.known_players.clear();
 
@@ -630,6 +630,7 @@ impl LoginConnection {
                     if self.handle_world_events(events2,out) {
                         self.known_monsters.clear();
                         self.known_ground.clear();
+                        self.loot_view.reset();
                         self.known_npcs.clear();
                         self.known_players.clear();
                         self.known_heroes.clear();
@@ -644,8 +645,9 @@ impl LoginConnection {
                 |world::WorldEvent::PlayerPushed{..}|world::WorldEvent::ObjectPushed{..}
                 |world::WorldEvent::ObjectStruck{..}|world::WorldEvent::PlayerDied{..}
                 |world::WorldEvent::MonsterHitPlayer{..}|world::WorldEvent::MonsterDied{..}
-                |world::WorldEvent::ItemDropped{..}|world::WorldEvent::GoldDropped{..}=>{
-                    let local=crate::tick::immediate(&self.world,&self.world_db,&self.outboxes,self.session_id,event);
+                |world::WorldEvent::ItemDropped{..}|world::WorldEvent::GoldDropped{..}
+                |world::WorldEvent::MapItemRemoved{..}=>{
+                    let local=crate::tick::immediate(&self.world,&self.outboxes,self.session_id,event);
                     self.deliver(local,out);
                 }
                 world::WorldEvent::GainExperience {
@@ -1108,30 +1110,6 @@ impl LoginConnection {
                         name,
                     };
 
-                    if let Ok(raw) = pkt.encode() {
-                        let bytes = Self::encode_raw(raw);
-                        out.push(bytes.clone());
-                        self.enqueue_for_viewers(map_index, x, y, bytes);
-                    }
-                }
-                world::WorldEvent::MapItemRemoved {
-                    object_id,
-                    map_index,
-                    x,
-                    y,
-                } => {
-                    tracing::debug!(
-                        "[pickup] MapItemRemoved dispatch: session={} object_id={} map={} pos=({}, {})",
-                        self.session_id,
-                        object_id,
-                        map_index,
-                        x,
-                        y
-                    );
-
-                    let pkt = SObjectRemove {
-                        object_id: object_id as u32,
-                    };
                     if let Ok(raw) = pkt.encode() {
                         let bytes = Self::encode_raw(raw);
                         out.push(bytes.clone());
@@ -1708,42 +1686,6 @@ impl LoginConnection {
         tracing::debug!("FishingChangeAutocast packet received: auto_cast={}", msg.auto_cast);
     }
 
-    pub(crate) fn handle_pick_up(&mut self, _msg: CPickUp, out: &mut Vec<Vec<u8>>) {
-        if self.stage != Stage::InGame {
-            return;
-        }
-
-        let events = {
-            let mut world = self.world.lock().unwrap();
-            world.handle_command(world::WorldCommand::PickUp {
-                session_id: self.session_id,
-            })
-        };
-
-        let _ = self.handle_world_events(events, out);
-
-        // After applying pickup results, refresh inventory/equipment so that
-        // the client does not display stale items or ghost highlights. This
-        // mirrors the explicit slot refresh we perform after DropItem.
-        let (inv_after, eq_after) = {
-            let world = self.world.lock().unwrap();
-            world
-                .player_items(self.session_id)
-                .unwrap_or((
-                    crystal_server_core::item::Inventory::new_default(),
-                    crystal_server_core::item::Equipment::new_default(),
-                ))
-        };
-
-        let refresh = SUserSlotsRefresh {
-            inventory: inv_after.slots,
-            equipment: eq_after.slots,
-        };
-        if let Ok(raw) = refresh.encode() {
-            out.push(Self::encode_raw(raw));
-        }
-    }
-
     pub(crate) fn handle_town_revive(&mut self, _msg: CTownRevive, out: &mut Vec<Vec<u8>>) {
         if self.stage != Stage::InGame {
             return;
@@ -1813,6 +1755,7 @@ impl LoginConnection {
         if map_changed {
             self.known_monsters.clear();
             self.known_ground.clear();
+            self.loot_view.reset();
             self.known_npcs.clear();
             self.known_players.clear();
             self.known_heroes.clear();

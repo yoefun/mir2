@@ -57,13 +57,7 @@ impl<P: WorldProvider> World<P> {
             if slot.unique_id == incoming.unique_id {
                 return Err("物品编号重复");
             }
-            if slot.item_index != incoming.item_index
-                || slot.count >= max
-                || slot.soul_bound_id != incoming.soul_bound_id
-                || slot.expire_info != incoming.expire_info
-                || slot.rental_information != incoming.rental_information
-                || slot.added_stats != incoming.added_stats
-            {
+            if slot.count >= max || !crate::item::same_stack(slot, &incoming) {
                 continue;
             }
             let n = incoming.count.min(max - slot.count);

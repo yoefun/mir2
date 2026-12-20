@@ -9,6 +9,7 @@ pub(crate) type Outboxes = Arc<Mutex<HashMap<world::SessionId, Outbox>>>;
 
 enum Delivery {
     Frame(Vec<u8>),
+    Loot,
     Personal(Box<world::WorldEvent>),
 }
 
@@ -18,6 +19,11 @@ pub(crate) struct Outbox(Vec<Delivery>);
 impl Outbox {
     pub(crate) fn push(&mut self, bytes: Vec<u8>) {
         self.0.push(Delivery::Frame(bytes));
+    }
+    pub(crate) fn loot(&mut self) {
+        if !matches!(self.0.last(), Some(Delivery::Loot)) {
+            self.0.push(Delivery::Loot);
+        }
     }
     pub(crate) fn personal(&mut self, event: world::WorldEvent) {
         self.0.push(Delivery::Personal(Box::new(event)));
@@ -44,6 +50,7 @@ impl LoginConnection {
         for next in queue.0 {
             match next {
                 Delivery::Frame(bytes) => out.push(bytes),
+                Delivery::Loot => self.sync_loot(out),
                 Delivery::Personal(event) if self.stage == Stage::InGame => match *event {
                     world::WorldEvent::PlayerDied { session_id }
                         if session_id == self.session_id =>

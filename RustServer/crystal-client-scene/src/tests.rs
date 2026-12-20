@@ -405,3 +405,30 @@ fn bag_buttons_check_split_amount_enter_and_replaced_items_before_a_move() {
             assert!(front.items.source.is_none());
         });
 }
+
+#[test]
+fn dropping_currency_confirms_the_actual_amount_again_after_an_edit() {
+    use crate::dialogs::inventory::{self, Command};
+    use crystal_client_net::play::{Action, Play};
+    let mut play = Play::default();
+    play.user = Some(hero());
+    let mut front = Front::default();
+    front.show(Panel::Inventory);
+    let click = |front: &mut Front| inventory::action(Command::Gold, front, &play);
+    assert_eq!(click(&mut front).unwrap(), None);
+    assert_eq!(front.focus, Some(Field::Amount));
+    for amount in ["0", "999", "-2", "四十"] {
+        front.replace(Field::Amount, amount);
+        assert!(click(&mut front).is_err());
+    }
+    front.replace(Field::Amount, "500");
+    assert_eq!(click(&mut front).unwrap(), None);
+    assert_eq!(front.items.coins, Some(500));
+    front.replace(Field::Amount, "4");
+    assert_eq!(click(&mut front).unwrap(), None);
+    assert_eq!(front.items.coins, Some(4));
+    assert_eq!(click(&mut front).unwrap(), Some(Action::DropGold(4)));
+    assert_eq!(front.items.coins, None);
+    assert_eq!(front.value(Field::Amount), "");
+    assert_eq!(play.user.unwrap().gold, 500);
+}

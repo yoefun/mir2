@@ -450,6 +450,7 @@ impl LoginConnection {
             if map_changed {
                 self.known_monsters.clear();
                 self.known_ground.clear();
+                self.loot_view.reset();
                 self.known_npcs.clear();
                 self.known_players.clear();
                 self.known_heroes.clear();

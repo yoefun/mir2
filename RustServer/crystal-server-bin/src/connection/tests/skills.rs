@@ -12,6 +12,7 @@ fn arena() -> Setup {
 
 mod attacks;
 mod harvest;
+mod loot;
 mod mining;
 mod duel;
 mod wizard;
@@ -140,7 +141,7 @@ fn command(spell: u8, target_id: u32, x: i32, y: i32) -> RawPacket {
 fn process(h: &Setup, p: &mut Pair, at: i64) -> Vec<Id> {
     p.now = at as u64;
     let events = h.world.lock().unwrap().update(at);
-    crate::tick::dispatch(&h.world, &h.db, &h.boxes, events);
+    crate::tick::dispatch(&h.world, &h.boxes, events);
     let packets = p.server.poll_outbound();
     p.receive(packets)
 }

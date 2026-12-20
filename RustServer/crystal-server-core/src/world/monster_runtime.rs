@@ -1,6 +1,6 @@
 use rand::Rng;
 use rand::thread_rng;
-use tracing::{trace, debug};
+use tracing::debug;
 use crate::world::content;
 use crate::combat::compute_physical_melee_with_crit;
 use crate::stats::{Stat, Stats};
@@ -485,112 +485,7 @@ impl<P: WorldProvider> World<P> {
             };
 
             let total=self.roll_loot(attacker_session_id,&monster_drops,item_offset,gold_offset);
-
-            if let Some(info) = self.provider.get_monster_info(monster_index) {
-                trace!(
-                    "[drop] monster_index={} name='{}' drop_path='{}' drops_len={}",
-                    monster_index,
-                    info.name,
-                    info.drop_path,
-                    monster_drops.len(),
-                );
-            }
-
-            debug!(
-                "[drop-total-pending-magic] monster_index={} gold={} items_len={}",
-                monster_index,
-                total.gold,
-                total.items.len(),
-            );
-
-            if total.gold > 0 || !total.items.is_empty() {
-                let item_timeout_ms: i64 = 300_000; // 5 minutes
-
-                if total.gold > 0 {
-                    if let Some((drop_x, drop_y)) =
-                        self.find_drop_location(map_index, strike_x, strike_y, 4)
-                    {
-                        let item_id = self.next_map_item_id;
-                        self.next_map_item_id = self.next_map_item_id.wrapping_add(1);
-                        let entry = self.map_items.entry(map_index).or_default();
-                        entry.push(crate::world::map_item::MapItem {
-                            id: item_id,
-                            map_index,
-                            x: drop_x,
-                            y: drop_y,
-                            item_index: None,
-                            gold: total.gold,
-                            count: 0,
-                            item: None,
-                            expire_time_ms: self.time_ms + item_timeout_ms,
-                        });
-
-                        events.push(WorldEvent::GoldDropped {
-                            object_id: item_id,
-                            map_index,
-                            x: drop_x,
-                            y: drop_y,
-                            gold: total.gold,
-                        });
-                    }
-                }
-
-                for item_index in total.items {
-                    if let Some((drop_x, drop_y)) =
-                        self.find_drop_location(map_index, strike_x, strike_y, 4)
-                    {
-                        let item_id = self.next_map_item_id;
-                        self.next_map_item_id = self.next_map_item_id.wrapping_add(1);
-                        let entry = self.map_items.entry(map_index).or_default();
-                        entry.push(crate::world::map_item::MapItem {
-                            id: item_id,
-                            map_index,
-                            x: drop_x,
-                            y: drop_y,
-                            item_index: Some(item_index),
-                            gold: 0,
-                            count: 1,
-                            item: None,
-                            expire_time_ms: self.time_ms + item_timeout_ms,
-                        });
-
-                        events.push(WorldEvent::ItemDropped {
-                            object_id: item_id,
-                            map_index,
-                            x: drop_x,
-                            y: drop_y,
-                            item_index,
-                            count: 1,
-                        });
-
-                        // Global drop notify for monster drops: if the item is
-                        // flagged with global_drop_notify, broadcast a system
-                        // message to all players indicating that this monster
-                        // has dropped the item.
-                        if let Some(info) = self.provider.get_item_info(item_index) {
-                            if info.global_drop_notify {
-                                let base_name = info.friendly_name();
-                                let monster_name = self
-                                    .provider
-                                    .get_monster_info(monster_index)
-                                    .map(|mi| mi.name.clone())
-                                    .unwrap_or_else(|| "Monster".to_string());
-                                let text = format!(
-                                    "{} has dropped {}.",
-                                    monster_name,
-                                    base_name
-                                );
-                                for (&sid, _) in self.players.iter() {
-                                    events.push(WorldEvent::PartySystemMessage {
-                                        session_id: sid,
-                                        message: text.clone(),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            self.scatter_loot(attacker_session_id, map_index, strike_x, strike_y, monster_index, total, events);
         }
 
         self.reward_monster_experience(attacker_session_id, monster_index, monster_exp, events);
@@ -1349,98 +1244,7 @@ impl<P: WorldProvider> World<P> {
                     let item_offset = owner_stats.get(Stat::ItemDropRatePercent);
                     let gold_offset = owner_stats.get(Stat::GoldDropRatePercent);
                     let total=self.roll_loot(owner_sid,&monster_drops,item_offset,gold_offset);
-
-                    // Place gold and item drops on the ground near the
-                    // monster's last position, mirroring the player->monster
-                    // flow in World::handle_attack_command.
-                    if total.gold > 0 || !total.items.is_empty() {
-                        let item_timeout_ms: i64 = 300_000; // 5 minutes
-
-                        if total.gold > 0 {
-                            if let Some((drop_x, drop_y)) =
-                                self.find_drop_location(map_index, strike_x, strike_y, 4)
-                            {
-                                let item_id = self.next_map_item_id;
-                                self.next_map_item_id =
-                                    self.next_map_item_id.wrapping_add(1);
-                                let entry =
-                                    self.map_items.entry(map_index).or_default();
-                                entry.push(crate::world::map_item::MapItem {
-                                    id: item_id,
-                                    map_index,
-                                    x: drop_x,
-                                    y: drop_y,
-                                    item_index: None,
-                                    gold: total.gold,
-                                    count: 0,
-                                    item: None,
-                                    expire_time_ms: self.time_ms + item_timeout_ms,
-                                });
-
-                                events.push(WorldEvent::GoldDropped {
-                                    object_id: item_id,
-                                    map_index,
-                                    x: drop_x,
-                                    y: drop_y,
-                                    gold: total.gold,
-                                });
-                            }
-                        }
-
-                        for item_index in total.items {
-                            if let Some((drop_x, drop_y)) =
-                                self.find_drop_location(map_index, strike_x, strike_y, 4)
-                            {
-                                let item_id = self.next_map_item_id;
-                                self.next_map_item_id =
-                                    self.next_map_item_id.wrapping_add(1);
-                                let entry =
-                                    self.map_items.entry(map_index).or_default();
-                                entry.push(crate::world::map_item::MapItem {
-                                    id: item_id,
-                                    map_index,
-                                    x: drop_x,
-                                    y: drop_y,
-                                    item_index: Some(item_index),
-                                    gold: 0,
-                                    count: 1,
-                                    item: None,
-                                    expire_time_ms: self.time_ms + item_timeout_ms,
-                                });
-
-                                events.push(WorldEvent::ItemDropped {
-                                    object_id: item_id,
-                                    map_index,
-                                    x: drop_x,
-                                    y: drop_y,
-                                    item_index,
-                                    count: 1,
-                                });
-
-                                if let Some(info) = self.provider.get_item_info(item_index) {
-                                    if info.global_drop_notify {
-                                        let base_name = info.friendly_name();
-                                        let monster_name = self
-                                            .provider
-                                            .get_monster_info(target_monster_index)
-                                            .map(|mi| mi.name.clone())
-                                            .unwrap_or_else(|| "Monster".to_string());
-                                        let text = format!(
-                                            "{} has dropped {}.",
-                                            monster_name,
-                                            base_name
-                                        );
-                                        for (&sid, _) in self.players.iter() {
-                                            events.push(WorldEvent::PartySystemMessage {
-                                                session_id: sid,
-                                                message: text.clone(),
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    self.scatter_loot(owner_sid, map_index, strike_x, strike_y, target_monster_index, total, events);
                 }
 
                 self.reward_monster_experience(owner_sid, target_monster_index, monster_exp, events);
@@ -2258,37 +2062,6 @@ impl<P: WorldProvider> World<P> {
             });
         }
     }
-
-    /// Process map items: remove expired items and emit MapItemRemoved events.
-    /// This mirrors C# ItemObject.Process() behavior where items are removed
-    /// when Envir.Time > ExpireTime.
-    fn process_map_items(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
-        let map_indices: Vec<i32> = self.map_items.keys().cloned().collect();
-
-        for map_index in map_indices {
-            if let Some(items) = self.map_items.get_mut(&map_index) {
-                let mut to_remove: Vec<usize> = Vec::new();
-
-                for (idx, item) in items.iter().enumerate() {
-                    if now_ms > item.expire_time_ms {
-                        to_remove.push(idx);
-                    }
-                }
-
-                // Remove items in reverse order to maintain indices
-                for &idx in to_remove.iter().rev() {
-                    let removed = items.remove(idx);
-                    events.push(WorldEvent::MapItemRemoved {
-                        object_id: removed.id,
-                        map_index: removed.map_index,
-                        x: removed.x,
-                        y: removed.y,
-                    });
-                }
-            }
-        }
-    }
-
 
     fn apply_turn_undead_kill(&mut self, sid: SessionId, map: i32, id: u64, events: &mut Vec<WorldEvent>) {
         if !self.players.get(&sid).is_some_and(|p|p.map_index==map && !p.dead)

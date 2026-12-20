@@ -6,6 +6,7 @@ pub(crate) enum Command {
     Select(Grid, usize),
     Move(Grid, usize),
     Split(Grid, usize),
+    Gold,
     Confirm,
     Cancel,
     Take(usize),
@@ -16,11 +17,12 @@ pub(crate) struct Controls {
     pub store: Option<usize>,
     pub source: Option<(Grid, usize, u64)>,
     pub splitting: bool,
+    pub coins: Option<u32>,
 }
 
 impl Front {
     pub(crate) fn reset_items(&mut self) {
-        if self.items.splitting {
+        if self.items.splitting || self.items.coins.is_some() {
             self.replace(Field::Amount, "");
             self.focus = None;
         }
@@ -95,6 +97,34 @@ pub(crate) fn action(cmd: Command, front: &mut Front, play: &Play) -> io::Result
             }
             front.reset_items();
             return Ok(Some(Action::Split(g, i, count)));
+        }
+        Gold => {
+            if front.panel != Some(Panel::Inventory) || front.slot.is_some() {
+                return Ok(None);
+            }
+            let balance = play.user.as_ref().map_or(0, |u| u.gold);
+            if front.items.coins.is_none() {
+                if balance == 0 {
+                    return Err(invalid("没有可丢弃的金币"));
+                }
+                front.replace(Field::Amount, "");
+                front.focus = Some(Field::Amount);
+                front.items.coins = Some(0);
+            } else {
+                let n = front
+                    .value(Field::Amount)
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0 && *n <= balance)
+                    .ok_or_else(|| invalid("金币不足或数量无效"))?;
+                if front.items.coins == Some(n) {
+                    front.reset_items();
+                    return Ok(Some(Action::DropGold(n)));
+                }
+                front.items.coins = Some(n);
+                front.focus = None;
+            }
         }
         Cancel => front.reset_items(),
         Take(i) => {

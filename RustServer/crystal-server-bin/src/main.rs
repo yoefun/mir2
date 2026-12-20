@@ -505,10 +505,9 @@ async fn main() -> io::Result<()> {
         let world_for_tick = Arc::clone(&world);
         let queues = Arc::clone(&outboxes);
         let tick_store = Arc::clone(&store);
-        let db = Arc::clone(&world_db);
         thread::Builder::new().name("mir-world".into()).spawn(move || {
             simulation::run(Arc::clone(&world_for_tick), tick_store, move |events| {
-                tick::dispatch(&world_for_tick, &db, &queues, events);
+                tick::dispatch(&world_for_tick, &queues, events);
             });
         })?;
     }

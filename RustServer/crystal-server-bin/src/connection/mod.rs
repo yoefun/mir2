@@ -41,6 +41,7 @@ pub mod group;
 pub mod guild;
 pub mod item;
 mod inventory;
+mod loot;
 pub mod trade;
 pub mod friend;
 pub mod ranking;
@@ -142,6 +143,7 @@ pub(crate) struct LoginConnection {
     pub(crate) hero_behaviour: u8,
     pub(crate) known_monsters: HashSet<u64>,
     pub(crate) known_ground: HashSet<u32>,
+    pub(crate) loot_view: world::map_item::LootView,
     pub(crate) known_npcs: HashSet<i32>,
     pub(crate) known_players: HashSet<world::SessionId>,
     pub(crate) known_heroes: HashSet<world::SessionId>,

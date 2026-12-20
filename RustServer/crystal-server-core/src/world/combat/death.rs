@@ -1,9 +1,7 @@
 //! 死亡掉落和攻击者归属，共用于近战、远程和施毒。
 use crate::{
     stats::Stat,
-    world::{
-        configs::setup_config, map_item::MapItem, SessionId, World, WorldEvent, WorldProvider,
-    },
+    world::{configs::setup_config, SessionId, World, WorldEvent, WorldProvider},
 };
 use crystal_shared_proto::item_types::UserItemData;
 use rand::{thread_rng, Rng};
@@ -176,14 +174,6 @@ impl<P: WorldProvider> World<P> {
             return;
         }
 
-        // Use the configured PlayerDiedItemTimeOut (in seconds) from
-        // Setup.ini. This is the extended timeout used by C# ItemObject for
-        // player-death drops.
-        let cfg = setup_config();
-        let timeout_secs = cfg.game.player_died_item_timeout.max(0) as i64;
-        let item_timeout_ms = timeout_secs.saturating_mul(1_000);
-        let now = self.time_ms.max(0);
-
         let mut rng = thread_rng();
         let is_red = pk_points > 200;
 
@@ -308,13 +298,10 @@ impl<P: WorldProvider> World<P> {
                         // item to its owner instead of dropping it on the
                         // ground.
                         if item.rental_information.is_some() {
-                            let name = info.friendly_name();
+                            let name = crate::world::map_item::loot_name(info);
                             events.push(WorldEvent::PartySystemMessage {
                                 session_id: target_sid,
-                                message: format!(
-                                    "You died and {} has been returned to it's owner.",
-                                    name
-                                ),
+                                message: format!("你已死亡，{}已归还物主。", name),
                             });
                             destroys.push((true, idx));
                         } else {
@@ -325,6 +312,9 @@ impl<P: WorldProvider> World<P> {
 
                 if drop_count > 0 {
                     let mut clone = item.clone();
+                    if drop_count < item.count {
+                        clone.unique_id = crate::item::next_item_id();
+                    }
                     clone.count = drop_count;
                     drops.push((true, idx, clone));
                 }
@@ -390,13 +380,10 @@ impl<P: WorldProvider> World<P> {
                     let chance = if is_red { 5 } else { 10 };
                     if rng.gen_range(0..chance) == 0 {
                         if item.rental_information.is_some() {
-                            let name = info.friendly_name();
+                            let name = crate::world::map_item::loot_name(info);
                             events.push(WorldEvent::PartySystemMessage {
                                 session_id: target_sid,
-                                message: format!(
-                                    "You died and {} has been returned to it's owner.",
-                                    name
-                                ),
+                                message: format!("你已死亡，{}已归还物主。", name),
                             });
                             destroys.push((false, idx));
                         } else {
@@ -407,6 +394,9 @@ impl<P: WorldProvider> World<P> {
 
                 if drop_count > 0 {
                     let mut clone = item.clone();
+                    if drop_count < item.count {
+                        clone.unique_id = crate::item::next_item_id();
+                    }
                     clone.count = drop_count;
                     drops.push((false, idx, clone));
                 }
@@ -422,43 +412,13 @@ impl<P: WorldProvider> World<P> {
         let mut placed: Vec<(bool, usize, UserItemData)> = Vec::new();
 
         for (is_eq, idx, item) in drops.into_iter() {
-            let info = match self.provider.get_item_info(item.item_index) {
-                Some(i) => i,
-                None => continue,
-            };
-
-            if let Some((dx, dy)) = self.find_drop_location(map_index, px, py, 4) {
-                let entry = self.map_items.entry(map_index).or_default();
-                let map_item_id = self.next_map_item_id;
-                self.next_map_item_id = self.next_map_item_id.wrapping_add(1);
-
-                entry.push(MapItem {
-                    id: map_item_id,
-                    map_index,
-                    x: dx,
-                    y: dy,
-                    item_index: Some(info.index),
-                    gold: 0,
-                    count: item.count,
-                    item: Some(item.clone()),
-                    expire_time_ms: now.saturating_add(item_timeout_ms),
-                });
-
-                events.push(WorldEvent::ItemDropped {
-                    object_id: map_item_id,
-                    map_index,
-                    x: dx,
-                    y: dy,
-                    item_index: info.index,
-                    count: item.count,
-                });
-
-                // If this item is flagged for global drop notification,
-                // approximate the C# GlobalDropNotify behaviour by sending a
-                // system chat message to all online players indicating that
-                // the dead player dropped this item.
+            if let Some(pos) = self.find_drop_location(map_index, px, py, 4) {
+                events.push(self.place_player_item(map_index, pos, item.clone(), true));
+                let Some(info) = self.provider.get_item_info(item.item_index) else {
+                    continue;
+                };
                 if info.global_drop_notify {
-                    let base_name = info.friendly_name();
+                    let base_name = crate::world::map_item::loot_name(info);
                     let name = if item.count > 1 {
                         format!("{} ({})", base_name, item.count)
                     } else {

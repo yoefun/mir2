@@ -136,29 +136,9 @@ impl Slots<'_> {
                     return None;
                 }
                 let count = item.count;
-                let (index, bound, cursed, gm) = (
-                    item.item_index,
-                    item.soul_bound_id,
-                    item.cursed,
-                    item.gm_made,
-                );
-                if item.expire_info.is_some()
-                    || item.rental_information.is_some()
-                    || item.sealed_info.is_some()
-                {
-                    return None;
-                }
+                let item = item.clone();
                 let (dst, target) = locate(self.grid(to), dst_id)?;
-                if target.item_index != index
-                    || target.count >= info.stack_size
-                    || target.soul_bound_id != bound
-                    || target.cursed != cursed
-                    || target.gm_made != gm
-                    || target.expire_info.is_some()
-                    || target.rental_information.is_some()
-                    || target.sealed_info.is_some()
-                    || target.slots.iter().any(Option::is_some)
-                {
+                if target.count >= info.stack_size || !crate::item::same_stack(&item, target) {
                     return None;
                 }
                 let n = count.min(info.stack_size - target.count);

@@ -65,6 +65,7 @@ impl LoginConnection {
             hero_behaviour: 0,
             known_monsters: HashSet::new(),
             known_ground: HashSet::new(),
+            loot_view: Default::default(),
             known_npcs: HashSet::new(),
             known_players: HashSet::new(),
             known_heroes: HashSet::new(),

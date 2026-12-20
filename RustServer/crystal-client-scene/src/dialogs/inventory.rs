@@ -216,6 +216,48 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
             MUTED,
             "选择物品查看属性。前六格可用数字键操作。",
         );
+        if front.panel == Some(Panel::Inventory) {
+            let balance = play.user.as_ref().map_or(0, |u| u.gold);
+            if let Some(amount) = front.items.coins {
+                if amount > 0 {
+                    ui.text(
+                        572.,
+                        490.,
+                        390.,
+                        14.,
+                        GOLD,
+                        format!("丢弃 {amount} 金币后，附近的人都可以拾取。"),
+                    );
+                }
+                ui.input(572., 526., 144., Field::Amount);
+                ui.select(
+                    728.,
+                    526.,
+                    125.,
+                    32.,
+                    if amount > 0 {
+                        "确认丢弃"
+                    } else {
+                        "丢弃金币"
+                    },
+                    Click::Item(Command::Gold),
+                    amount > 0,
+                );
+                ui.button(865., 526., 106., 32., "取消", Click::Item(Command::Cancel));
+            } else {
+                ui.text(572., 530., 258., 16., GOLD, format!("金币   {balance}"));
+                if balance > 0 {
+                    ui.button(
+                        846.,
+                        526.,
+                        125.,
+                        32.,
+                        "丢弃金币",
+                        Click::Item(Command::Gold),
+                    );
+                }
+            }
+        }
     }
 }
 
