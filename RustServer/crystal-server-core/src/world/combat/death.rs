@@ -14,6 +14,7 @@ impl<P: WorldProvider> World<P> {
             return true;
         };
         attacker == target
+            || self.war_zone(t)
             || self
                 .players
                 .get(&attacker)

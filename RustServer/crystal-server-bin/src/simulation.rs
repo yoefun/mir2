@@ -5,7 +5,10 @@ use std::time::Duration;
 use bevy_app::{App, FixedUpdate, ScheduleRunnerPlugin};
 use bevy_ecs::prelude::{In, IntoSystem, Res, Resource};
 use bevy_time::{Fixed, Time, TimePlugin, Virtual};
-use crystal_server_core::world::{World, WorldDatabase, WorldEvent};
+use crystal_server_core::{
+    account::AccountStore,
+    world::{siege::SiegeWrite, World, WorldDatabase, WorldEvent},
+};
 
 type SharedWorld = Arc<Mutex<World<WorldDatabase>>>;
 const STEP: Duration = Duration::from_millis(50);
@@ -13,21 +16,41 @@ const STEP: Duration = Duration::from_millis(50);
 #[derive(Resource)]
 struct Simulation(SharedWorld);
 
-fn simulate(clock: Res<Time<Fixed>>, world: Res<Simulation>) -> Vec<WorldEvent> {
-    world
-        .0
-        .lock()
-        .unwrap()
-        .update(clock.elapsed().as_millis() as i64)
+#[derive(Resource)]
+struct Persistence(Arc<dyn AccountStore>);
+
+pub(crate) fn advance(
+    world: &mut World<WorldDatabase>,
+    now: i64,
+    store: &dyn AccountStore,
+) -> Vec<WorldEvent> {
+    let mut events = world.update(now);
+    world.advance_siege(&mut events, |state| {
+        store.save_siege(state, SiegeWrite::State)
+    });
+    events
+}
+
+fn simulate(
+    clock: Res<Time<Fixed>>,
+    world: Res<Simulation>,
+    storage: Res<Persistence>,
+) -> Vec<WorldEvent> {
+    let now = clock.elapsed().as_millis() as i64;
+    let mut world = world.0.lock().unwrap();
+    world.sync_calendar(now, chrono::Utc::now().timestamp_millis());
+    advance(&mut world, now, storage.0.as_ref())
 }
 
 fn build(
     world: SharedWorld,
+    store: Arc<dyn AccountStore>,
     mut dispatch: impl FnMut(Vec<WorldEvent>) + Send + Sync + 'static,
 ) -> App {
     let mut app = App::new();
     app.add_plugins(TimePlugin)
         .insert_resource(Simulation(world))
+        .insert_resource(Persistence(store))
         .insert_resource(Time::<Fixed>::from_duration(STEP))
         // 最多追赶五步，避免一次长暂停造成无界事件堆积。
         .insert_resource(Time::<Virtual>::from_max_delta(STEP * 5))
@@ -41,9 +64,10 @@ fn build(
 
 pub(crate) fn run(
     world: SharedWorld,
+    store: Arc<dyn AccountStore>,
     dispatch: impl FnMut(Vec<WorldEvent>) + Send + Sync + 'static,
 ) {
-    build(world, dispatch)
+    build(world, store, dispatch)
         .add_plugins(ScheduleRunnerPlugin::run_loop(STEP))
         .run();
 }
@@ -74,7 +98,12 @@ mod tests {
         let world = Arc::new(Mutex::new(World::new(WorldDatabase::new(), cfg)));
         let ticks = Arc::new(Mutex::new(Vec::new()));
         let recorded = ticks.clone();
-        let mut app = build(world.clone(), move |_| {
+        let folder = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(
+            crystal_server_db::SqliteAccountStore::open(folder.path().join("simulation.db"))
+                .unwrap(),
+        );
+        let mut app = build(world.clone(), store, move |_| {
             let now = world
                 .try_lock()
                 .expect("dispatch must run outside simulation lock")

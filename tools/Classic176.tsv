@@ -126,3 +126,12 @@ PK	和平模式、非法模式与安全区	connection::tests::skills::duel::peac
 行会	皇宫建会的等级、对话、号角、扣费和解散	connection::tests::guild::palace_requires_dialog_level_horn_and_gold_then_charges_exactly_once
 协议	行会职务、成员姓名、编号、时间与在线标记字节顺序	guild::roster::guild_roster_has_dotnet_string_id_time_and_presence_in_order
 界面	中文建会确认和会费权限	tests::guild_panel_commits_chinese_text_before_confirmation_and_checks_treasury_permissions
+攻城	主机暂停后仅追赶真实时间期限	connection::tests::guild::siege::a_suspended_host_advances_calendar_deadlines_without_fast_forwarding_combat
+攻城	城主专用通道及禁止无主解散	connection::tests::guild::siege::city_ownership_gates_only_the_reserved_palace_door_and_blocks_orphaned_disband
+攻城	活人独占、僵持和守方夺回	connection::tests::guild::siege::contested_palace_ignores_corpses_retains_last_holder_and_lets_the_defender_recapture
+攻城	停服跨过结束时间保留原归属	connection::tests::guild::siege::ending_after_outage_skips_retroactive_capture_and_keeps_the_last_persisted_holder
+攻城	申请、占领、税款和提款保存失败回滚	connection::tests::guild::siege::failed_registration_capture_merchant_and_treasury_writes_never_publish_unpaid_changes
+攻城	沙城商铺免税、报价过期与差额入账	connection::tests::guild::siege::sabuk_quotes_exempt_owner_block_stale_prices_and_credit_only_transaction_differences
+攻城	会长对话确认、扣费和重启恢复	connection::tests::guild::siege::siege_application_is_leader_only_requires_confirmation_and_recovers_a_single_payment
+界面	中文攻城时间、费用、空行与长文分页	dialogs::chinese_dialogue_preserves_siege_date_cost_and_overflow_pages
+攻城	北京时间跨月与三小时攻城窗口	world::siege::state::tests::two_beijing_calendar_days_cross_month_and_midnight_without_changing_the_three_hour_window

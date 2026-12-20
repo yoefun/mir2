@@ -484,6 +484,10 @@ async fn main() -> io::Result<()> {
     let guilds = store.load_all_guilds()
         .map_err(|e| io::Error::other(format!("加载行会存档失败，已停止启动以避免覆盖原有行会。{e:?}")))?;
     world.init_guilds_from_db(guilds);
+    if let Some(state) = store.load_siege()
+        .map_err(|e| io::Error::other(format!("读取沙巴克资料失败。{e:?}")))? {
+        world.restore_siege(state).map_err(io::Error::other)?;
+    }
     let world = Arc::new(Mutex::new(world));
 
     // Per-session outbound packet queues, shared by connection handlers and
@@ -500,9 +504,10 @@ async fn main() -> io::Result<()> {
     {
         let world_for_tick = Arc::clone(&world);
         let queues = Arc::clone(&outboxes);
+        let tick_store = Arc::clone(&store);
         let db = Arc::clone(&world_db);
         thread::Builder::new().name("mir-world".into()).spawn(move || {
-            simulation::run(Arc::clone(&world_for_tick), move |events| {
+            simulation::run(Arc::clone(&world_for_tick), tick_store, move |events| {
                 tick::dispatch(&world_for_tick, &db, &queues, events);
             });
         })?;

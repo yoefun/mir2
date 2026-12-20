@@ -69,6 +69,7 @@ impl LoginConnection {
             known_players: HashSet::new(),
             known_heroes: HashSet::new(),
             open_npc: None,
+            quoted_rate: None,
             npc_links: HashSet::new(),
             current_storage_npc_id: None,
             player_summaries,

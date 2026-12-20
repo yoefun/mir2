@@ -91,6 +91,14 @@ pub struct ConquestInfo {
     pub control_point_index: i32,
 }
 
+impl ConquestInfo {
+    /// Jev 的申请制皇宫争夺。保留索引和中文、英文两种导入名称。
+    pub fn is_sabuk(&self) -> bool {
+        self.id.0 > 0 && self.map_index != self.palace_index && self.conquest_type == 0 && self.game == 3
+            && (self.name.eq_ignore_ascii_case("Sabuk Wall") || matches!(self.name.as_str(), "沙巴克" | "沙巴克城"))
+    }
+}
+
 #[derive(Default)]
 pub struct ConquestManager {
     conquests: HashMap<ConquestId, ConquestInfo>,

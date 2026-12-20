@@ -173,17 +173,16 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
             ui.text(72., 156., 407., 16., PAPER, hint);
         }
         Service::Talk => {
-            let lines = merchant
-                .page
-                .iter()
-                .take(6)
-                .map(|s| brief(s, 27))
-                .collect::<Vec<_>>()
-                .join("\n");
-            ui.text(70., 136., 418., 15., PAPER, lines);
-            let count = merchant.choices.len().div_ceil(8);
+            let rows = text_rows(&merchant.page, 50);
+            let choices = merchant.choices.len().div_ceil(8);
+            let text_pages = rows.len().div_ceil(6);
+            let count = text_pages.max(choices);
             let page = front.page.min(count.saturating_sub(1));
-            for (i, (caption, key)) in merchant.choices.iter().enumerate().skip(page * 8).take(8) {
+            let start = page.min(text_pages.saturating_sub(1)) * 6;
+            let lines = rows[start..rows.len().min(start + 6)].join("\n");
+            ui.text(70., 136., 418., 15., PAPER, lines);
+            let options = page.min(choices.saturating_sub(1)) * 8;
+            for (i, (caption, key)) in merchant.choices.iter().enumerate().skip(options).take(8) {
                 ui.button(
                     72. + 211. * (i % 2) as f32,
                     307. + 39. * ((i % 8) / 2) as f32,

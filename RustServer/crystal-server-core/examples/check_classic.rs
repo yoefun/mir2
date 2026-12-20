@@ -17,6 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = root.join("Server.MirDB");
     let data = WorldDatabase {
         map_infos: map::load_map_infos_from_mirdb(&path)?,
+        conquest_infos: map::load_conquest_infos_from_mirdb(&path)?,
         item_infos: map::load_item_infos_from_mirdb(&path)?,
         monster_infos: map::load_monster_infos_from_mirdb(&path)?,
         npc_infos: map::load_npc_infos_from_mirdb(&path)?,

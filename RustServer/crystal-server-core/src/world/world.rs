@@ -655,6 +655,7 @@ pub struct World<P: WorldProvider> {
     pub(crate) pending_magic_hits: Vec<PendingMagicHit>,
     pub(crate) fire_walls: Vec<FireWallInstance>,
     pub(crate) guilds: GuildManager,
+    pub(super) sabuk: Option<super::siege::Sabuk>,
     pub(crate) parties: PartyManager,
     /// In-memory GameShop purchase log keyed by GameShopItem GIndex.
     /// This approximates Envir.GameshopLog in the legacy C# server.
@@ -684,7 +685,14 @@ impl<P: WorldProvider> World<P> {
         let refine_config=config.map_path.parent().map(|root|root.join("Configs/RefineSystem.ini"))
             .filter(|p|p.is_file()).map(|p|super::configs::load_refine_config(&p))
             .unwrap_or_else(||super::configs::refine_config().clone());
+        // 只接受沙巴克申请制皇宫争夺，忽略领地、据点和占山等后续玩法。
+        let sabuk = provider.conquest_infos().iter().find(|c| {
+            c.is_sabuk()
+                && provider.get_map_info(c.map_index).is_some()
+                && provider.get_map_info(c.palace_index).is_some()
+        }).cloned().map(super::siege::Sabuk::new);
         let mut world = World {
+            sabuk,
             started_at_ms:chrono::Utc::now().timestamp_millis(),
             refine_config,
             mining: super::mining::Mining::new(mines),
@@ -1073,6 +1081,16 @@ impl<P: WorldProvider> World<P> {
     /// Return the current world time in milliseconds. This mirrors the C#
     /// Envir.Time value and is used by the connection layer when stamping
     /// quest progress for packets such as SChangeQuest.
+    /// 持久化期限按日历推进，即时战斗和移动仍使用固定帧时间。
+    pub fn calendar_ms(&self) -> i64 {
+        self.started_at_ms.saturating_add(self.time_ms)
+    }
+
+    /// Bevy 限制补帧时不延长行会战、攻城和升级武器的实际期限。
+    pub fn sync_calendar(&mut self, next_frame_ms: i64, utc_ms: i64) {
+        self.started_at_ms = self.started_at_ms.max(utc_ms.saturating_sub(next_frame_ms));
+    }
+
     pub fn current_time_ms(&self) -> i64 {
         self.time_ms
     }
@@ -2328,7 +2346,7 @@ impl<P: WorldProvider> World<P> {
 
     pub fn init_guilds_from_db(&mut self, mut guilds: Vec<GuildInfo>) {
         // 时间戳使用实际截止日期，停服期间结束的战争无需在登录后再次通知。
-        let now = self.started_at_ms.saturating_add(self.time_ms);
+        let now = self.calendar_ms();
         for guild in &mut guilds {
             guild.wars.retain(|_, end| *end > now);
         }

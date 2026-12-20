@@ -20,8 +20,18 @@ impl LoginConnection {
         let npc=self.serving(pages)?;
         let book=self.npc_book(npc)?;
         let (account,stats)=(self.account_id.clone()?,self.current_stats.clone()?);
-        let result=self.world.lock().unwrap().merchant_order(self.session_id,npc,&book,order,
-            account,stats,|assets,level,journal|self.store.save_progress(assets,level,journal));
+        let result = {
+            let mut world = self.world.lock().unwrap();
+            if !matches!(order, Order::Sell(..)) && self.quoted_rate != Some(world.merchant_rate(self.session_id, npc)) {
+                self.send_system_chat("商铺价格已变动，请重新打开商店。", out);
+                return None;
+            }
+            world.merchant_order(self.session_id, npc, &book, order, account, stats,
+                |assets, level, journal, siege| match siege {
+                    Some(state) => self.store.save_siege(state, crystal_server_core::world::siege::SiegeWrite::Character(assets, level, journal)),
+                    None => self.store.save_progress(assets, level, journal),
+                })
+        };
         match result{
             Ok(receipt)=>{
                 self.current_stats.as_mut()?.gold=i64::from(receipt.balance);

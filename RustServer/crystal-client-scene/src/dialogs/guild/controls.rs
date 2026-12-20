@@ -102,7 +102,7 @@ pub(crate) fn action(
             }
             notice.push(line.to_owned());
             front.replace(Field::Bulletin, "");
-            front.page = (notice.len() - 1) / 7;
+            front.page = (text_rows(&notice, 72).len() - 1) / 7;
             Ok(Some(Action::Guild(Op::Publish(notice))))
         }
         Command::Clear => ask(

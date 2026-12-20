@@ -177,7 +177,7 @@ fn stacks_partial_sale_partial_repurchase_expiry_and_rollback() {
             Order::Buy(uid, 5),
             ACCOUNT.into(),
             p.server.current_stats.clone().unwrap(),
-            |_, _, _| {
+            |_, _, _, _| {
                 attempts += 1;
                 Err(StoreError::Io(std::io::Error::other("模拟提交异常")))
             },

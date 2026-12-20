@@ -283,6 +283,7 @@ pub fn audit(
         }
     }
     audit_mining(db, root, out, &grids, &seen)?;
+    audit_sabuk(db, out, &grids, &seen)?;
     let reached = seen.iter().map(|&(id, _)| id).collect::<BTreeSet<_>>();
     let isolated: Vec<_> = db
         .map_infos
@@ -316,5 +317,110 @@ pub fn audit(
         "存在孤立地图 {isolated:?}"
     );
     assert!(errors.is_empty(), "存在无效传送点 {errors:?}");
+    Ok(())
+}
+
+fn audit_sabuk(
+    db: &WorldDatabase,
+    out: Option<&Path>,
+    grids: &BTreeMap<i32, Areas>,
+    seen: &BTreeSet<Room>,
+) -> io::Result<()> {
+    let c = db
+        .conquest_infos
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case("Sabuk Wall") && c.game == 3 && c.conquest_type == 0)
+        .expect("缺少沙巴克皇宫争夺战配置");
+    let mut report = Vec::new();
+    let accessible = |map, x, y| seen.contains(&(map, grids[&map].at(x, y)));
+    for (monster_name, item) in [("WoomaTaurus", "WoomaHorn"), ("ZumaTaurus", "ZumaRelic")] {
+        let monster = db.get_monster_info_by_name(monster_name).expect("缺少教主");
+        let info = db.get_item_info_by_name(item).expect("缺少行会材料");
+        assert!(
+            db.obtainable_items(&[monster.index].into_iter().collect())
+                .contains(&info.index),
+            "{monster_name} 不能掉落 {item}"
+        );
+        let mut found = false;
+        for map in &db.map_infos {
+            for spawn in map
+                .respawns
+                .iter()
+                .filter(|s| s.monster_index == monster.index && s.count > 0)
+            {
+                let (x, y) = (spawn.location_x, spawn.location_y);
+                let radius = i32::from(spawn.spread);
+                if (x - radius..=x + radius)
+                    .any(|px| (y - radius..=y + radius).any(|py| accessible(map.index, px, py)))
+                {
+                    found = true;
+                    report.push(format!(
+                        "掉落\t{}\t{x}\t{y}\t{monster_name}\t{item}",
+                        map.file_name
+                    ));
+                }
+            }
+        }
+        assert!(found, "教主刷新区不可达 {monster_name}");
+    }
+    for file in [
+        "BichonProvince/BichonWall/Administrator",
+        "MongchonProvince/SabukWall/Conquest",
+    ] {
+        let npc = db
+            .npc_infos
+            .iter()
+            .find(|n| n.file_name.eq_ignore_ascii_case(file))
+            .expect("缺少攻城办理人");
+        let (x, y) = (npc.location_x, npc.location_y);
+        assert!(
+            (x - 1..=x + 1).any(|px| (y - 1..=y + 1).any(|py| accessible(npc.map_index, px, py))),
+            "攻城办理人不可达 {file}"
+        );
+        report.push(format!(
+            "会务\t{}\t{x}\t{y}\t{}\t{file}",
+            db.get_map_info(npc.map_index).unwrap().file_name,
+            npc.index
+        ));
+    }
+    let field = db.get_map_info(c.map_index).unwrap();
+    let mut entrances = [0, 0];
+    for m in field
+        .movements
+        .iter()
+        .filter(|m| m.dest_map_index == c.palace_index)
+    {
+        if !accessible(field.index, m.source_x, m.source_y)
+            || !accessible(c.palace_index, m.dest_x, m.dest_y)
+        {
+            continue;
+        }
+        let reserved = m.conquest_index > 0;
+        if reserved {
+            assert_eq!(m.conquest_index, c.id.0);
+        }
+        entrances[usize::from(reserved)] += 1;
+        report.push(format!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            if reserved {
+                "城主入口"
+            } else {
+                "普通入口"
+            },
+            field.file_name,
+            m.source_x,
+            m.source_y,
+            m.dest_x,
+            m.dest_y
+        ));
+    }
+    assert!(entrances.iter().all(|n| *n > 0), "缺少有效的皇宫入口");
+    println!(
+        "沃玛号角和祖玛头像可掉落，沙巴克皇宫入口 {} 个，城主专用 {} 个",
+        entrances[0], entrances[1]
+    );
+    if let Some(out) = out {
+        fs::write(out.join("sabuk.tsv"), report.join("\n"))?;
+    }
     Ok(())
 }

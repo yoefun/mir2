@@ -28,6 +28,9 @@ use crystal_server_core::account::{
 };
 use crystal_server_core::guild::GuildInfo;
 mod guild;
+mod progress;
+mod siege;
+use crystal_server_core::world::siege::{SiegeState, SiegeWrite};
 use crystal_server_core::item::{decode_item_slots, encode_item_slots, Inventory, Equipment};
 use crystal_shared_proto::item_types::UserItemData;
 use crystal_server_core::world::magic::UserMagic;
@@ -372,6 +375,11 @@ impl SqliteAccountStore {
                     FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS sabuk (
+                    id          INTEGER PRIMARY KEY CHECK(id=1),
+                    data_json   TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS guilds (
                     id          INTEGER PRIMARY KEY,
                     name        TEXT NOT NULL UNIQUE,
@@ -539,36 +547,20 @@ impl AccountStore for SqliteAccountStore {
         })
     }
 
-    fn save_progress(&self, assets:&CharacterAssets, level:u16, journal:&QuestJournal)->Result<(), StoreError> {
-        let id=assets.account.as_str();
-        let idx=assets.index;
-        let data=serde_json::to_string(journal).map_err(|e|StoreError::Serde(e.to_string()))?;
-        self.with_conn(|conn|{
-            let tx=Self::map_sql_err(conn.unchecked_transaction())?;
-            if Self::map_sql_err(tx.execute(
-                "UPDATE characters SET level = ?3 WHERE account_id = ?1 AND idx = ?2",
-                (id,idx,level)))? !=1 {
-                return Err(io::Error::new(io::ErrorKind::NotFound,"存档角色不存在").into());
-            }
-            Self::write_position(&tx,id,idx,&assets.position)?;
-            if let Some(magics)=&assets.magics{Self::write_magics(&tx,id,idx,magics)?;}
-            Self::write_stats(&tx,id,idx,&assets.stats)?;
-            Self::write_items(&tx,id,idx,&assets.inventory,&assets.equipment,&assets.refine)?;
-            if let Some(order)=&assets.refining{
-                let bytes=order.weapon.encode_to_bytes()?;
-                Self::map_sql_err(tx.execute(
-                    "INSERT INTO character_refinements(account_id,idx,weapon,ready_at_ms) VALUES(?1,?2,?3,?4)
-                     ON CONFLICT(account_id,idx) DO UPDATE SET weapon=excluded.weapon,ready_at_ms=excluded.ready_at_ms",
-                    (id,idx,bytes,order.ready_at_ms)))?;
-            }else{
-                Self::map_sql_err(tx.execute("DELETE FROM character_refinements WHERE account_id=?1 AND idx=?2",(id,idx)))?;
-            }
-            Self::map_sql_err(tx.execute(
-                "INSERT INTO character_quests(account_id,idx,journal_json) VALUES(?1,?2,?3)
-                 ON CONFLICT(account_id,idx) DO UPDATE SET journal_json=excluded.journal_json",
-                (id,idx,&data)))?;
+    fn save_progress(&self, assets: &CharacterAssets, level: u16, journal: &QuestJournal) -> Result<(), StoreError> {
+        self.with_conn(|conn| {
+            let tx = Self::map_sql_err(conn.unchecked_transaction())?;
+            Self::write_progress(&tx, assets, level, journal)?;
             Self::map_sql_err(tx.commit())
         })
+    }
+
+    fn load_siege(&self) -> Result<Option<SiegeState>, StoreError> {
+        self.read_siege()
+    }
+
+    fn save_siege(&self, state: &SiegeState, change: SiegeWrite<'_>) -> Result<(), StoreError> {
+        self.commit_siege(state, change)
     }
 
     fn save_trade(&self,changes:&[CharacterAssets;2])->Result<(),StoreError>{
@@ -1594,6 +1586,17 @@ impl AsyncAccountStore {
 }
 
 impl AccountStore for AsyncAccountStore {
+    fn load_siege(&self) -> Result<Option<SiegeState>, StoreError> {
+        self.sync_store().read_siege()
+    }
+
+    fn save_siege(&self, state: &SiegeState, change: SiegeWrite<'_>) -> Result<(), StoreError> {
+        if let SiegeWrite::Character(assets, ..) = &change {
+            self.flush_character(&assets.account, assets.index)?;
+        }
+        self.sync_store().commit_siege(state, change)
+    }
+
     fn load_refinement(&self,account:&str,index:i32)->Result<Option<Refinement>,StoreError>{
         self.sync_store().load_refinement(account,index)
     }

@@ -6,23 +6,28 @@ use crystal_shared_proto::guild::{CGuildInvite, CGuildNameReturn, CGuildWarRetur
 const FIRST: &str = "比奇兄弟会";
 const SECOND: &str = "盟重同盟会";
 const OTHER: &str = "盟重少侠";
+mod siege;
+
+fn install_npc(db: &mut WorldDatabase, slot: usize, id: i32, file: &str) {
+    let npc = &mut db.npc_infos[slot];
+    npc.index = id;
+    npc.file_name = file.into();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crystal-server-core/tests/fixtures/jev/Envir/NPCs")
+        .join(&npc.file_name)
+        .with_extension("txt");
+    let lines = fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    db.npc_books
+        .insert(npc.index, Arc::new(Book::parse(&npc.file_name, &lines)));
+}
 
 fn palace() -> Setup {
     Setup::configure(false, |db| {
-        let npc = &mut db.npc_infos[0];
-        npc.index = 44;
-        npc.file_name = "BichonProvince/BichonWall/Administrator".into();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../crystal-server-core/tests/fixtures/jev/Envir/NPCs")
-            .join(&npc.file_name)
-            .with_extension("txt");
-        let lines = fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        db.npc_books
-            .insert(npc.index, Arc::new(Book::parse(&npc.file_name, &lines)));
+        install_npc(db, 0, 44, "BichonProvince/BichonWall/Administrator")
     })
 }
 
@@ -57,12 +62,16 @@ fn balance(p: &mut Pair, value: u32) {
 }
 
 fn horn(h: &Setup, p: &mut Pair) {
+    material(h, p, 870);
+}
+
+fn material(h: &Setup, p: &mut Pair, id: i32) {
     let sid = p.server.session_id;
     let mut world = h.world.lock().unwrap();
     let (mut bag, eq) = world.player_items(sid).unwrap();
     bag.slots[30] = Some(create_fresh_user_item(
-        h.db.get_item_info(870).unwrap(),
-        100000 + u64::from(sid),
+        h.db.get_item_info(id).unwrap(),
+        100000 + u64::from(sid) + id as u64 * 100,
         1,
     ));
     world.set_player_items(sid, bag, eq);

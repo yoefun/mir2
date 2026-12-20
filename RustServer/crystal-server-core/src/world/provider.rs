@@ -30,6 +30,7 @@ pub struct WorldDatabase {
 }
 
 pub trait WorldProvider {
+    fn conquest_infos(&self) -> &[ConquestInfo] { &[] }
     fn map_infos(&self) -> &[MapInfo];
     fn item_infos(&self) -> &[ItemInfoData];
     fn monster_infos(&self) -> &[MonsterInfo];
@@ -102,6 +103,8 @@ impl WorldDatabase {
 }
 
 impl WorldProvider for WorldDatabase {
+    fn conquest_infos(&self) -> &[ConquestInfo] { &self.conquest_infos }
+
     fn map_infos(&self) -> &[MapInfo] {
         &self.map_infos
     }

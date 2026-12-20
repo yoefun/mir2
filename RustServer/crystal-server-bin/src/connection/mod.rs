@@ -17,6 +17,7 @@ pub mod session;
 pub mod visibility;
 pub mod npc;
 mod npc_service;
+mod siege;
 pub mod movement;
 pub mod handler;
 pub mod login_stage;
@@ -147,6 +148,7 @@ pub(crate) struct LoginConnection {
     /// is currently open, if any. Used to validate StoreItem/TakeBackItem
     /// requests similarly to C# PlayerObject.NPCPage/NPCObjectID.
     open_npc: Option<(i32, String)>,
+    quoted_rate: Option<f32>,
     npc_links: HashSet<String>,
     pub(crate) current_storage_npc_id: Option<u32>,
     pub(crate) player_summaries: Arc<Mutex<HashMap<world::SessionId, PlayerVisual>>>,

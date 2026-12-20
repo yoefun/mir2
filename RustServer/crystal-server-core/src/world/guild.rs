@@ -43,7 +43,7 @@ pub struct Receipt {
 
 impl<P: WorldProvider> World<P> {
     pub(super) fn expire_guild_wars(&mut self, events: &mut Vec<super::WorldEvent>) {
-        let now = self.started_at_ms.saturating_add(self.time_ms);
+        let now = self.calendar_ms();
         // 固定帧仅检查最早截止时间，没有到期战争就不扫描名单。
         if self.guilds.next_war_end.is_none_or(|end| end > now) {
             return;
@@ -79,12 +79,22 @@ impl<P: WorldProvider> World<P> {
         };
         let brown = self.time_ms < actor.brown_time_ms;
         let colour = super::player::name_colour(actor.pk_points, brown);
-        if actor.pk_points >= 200 || brown || actor.guild_name.is_empty() {
+        if actor.pk_points >= 200 || brown {
             return colour;
         }
         let Some(me) = self.players.get(&viewer) else {
             return colour;
         };
+        if self.war_zone(actor) {
+            return if actor.guild_name.is_empty() || me.guild_name == actor.guild_name {
+                0xff008000_u32 as i32
+            } else {
+                0xffffa500_u32 as i32
+            };
+        }
+        if actor.guild_name.is_empty() {
+            return colour;
+        }
         if me.guild_name == actor.guild_name {
             if self
                 .guilds
@@ -109,13 +119,13 @@ impl<P: WorldProvider> World<P> {
         ) else {
             return false;
         };
-        let now = self.started_at_ms.saturating_add(self.time_ms);
+        let now = self.calendar_ms();
         a.wars.get(&b.id.0).is_some_and(|&end| end > now)
             || b.wars.get(&a.id.0).is_some_and(|&end| end > now)
     }
 
     fn fighting(&self, g: &GuildInfo) -> bool {
-        let now = self.started_at_ms.saturating_add(self.time_ms);
+        let now = self.calendar_ms();
         g.wars.values().any(|&end| end > now)
             || self
                 .guilds
@@ -127,7 +137,7 @@ impl<P: WorldProvider> World<P> {
         let Some(g) = self.guilds.get_guild_by_name(name) else {
             return vec![];
         };
-        let now = self.started_at_ms.saturating_add(self.time_ms);
+        let now = self.calendar_ms();
         self.guilds
             .guilds()
             .filter_map(|other| {
@@ -293,7 +303,7 @@ impl<P: WorldProvider> World<P> {
             .filter(|p| !p.dead && p.hp > 0)
             .ok_or("当前不能办理会务。")?;
         let actor = p.name.clone();
-        let now = self.started_at_ms.saturating_add(self.time_ms);
+        let now = self.calendar_ms();
         let changed_bag = matches!(order, Order::Create(_));
         let members = matches!(order, Order::Create(_) | Order::Join | Order::Edit(_));
         let mut balance = stats.gold;
@@ -355,6 +365,9 @@ impl<P: WorldProvider> World<P> {
             Order::Edit(edit) => {
                 let busy = self.fighting(&guild);
                 rules::edit(&mut guild, &actor, edit, busy)?;
+                if guild.member_count == 0 && self.guild_has_castle_duty(guild.id) {
+                    return Err("城主行会和已报名攻城的行会暂时不能解散。");
+                }
             }
             Order::Notice(lines) => {
                 if !guild

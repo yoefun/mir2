@@ -72,6 +72,10 @@ impl WorldDatabase {
             .retain(|map| !map.gt && classic::map_available(&map.file_name));
         routes::repair(&mut self.map_infos);
         let maps: HashSet<_> = self.map_infos.iter().map(|map| map.index).collect();
+        // 经典模式保留沙巴克皇宫，关闭据点、占山和强制攻城，原库记录不改写。
+        self.conquest_infos.retain(|c| {
+            c.is_sabuk() && maps.contains(&c.map_index) && maps.contains(&c.palace_index)
+        });
         for map in &mut self.map_infos {
             map.movements.retain(|m| maps.contains(&m.dest_map_index));
             map.no_mount = true;

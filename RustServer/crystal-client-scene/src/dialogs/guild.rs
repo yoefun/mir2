@@ -110,7 +110,7 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
 }
 
 fn notice(ui: &mut Ui, front: &Front, play: &Play, can_edit: bool) {
-    let notice = &play.social.notice;
+    let notice = text_rows(&play.social.notice, 72);
     let total = notice.len().div_ceil(7);
     let page = front.page.min(total.saturating_sub(1));
     ui.rect(180., 165., 663., 216., INK);
@@ -118,14 +118,7 @@ fn notice(ui: &mut Ui, front: &Front, play: &Play, can_edit: bool) {
         ui.center(190., 251., 643., 17., MUTED, "行会暂无公告");
     }
     for (n, line) in notice.iter().skip(7 * page).take(7).enumerate() {
-        ui.text(
-            198.,
-            177. + 28. * n as f32,
-            620.,
-            16.,
-            PAPER,
-            brief(line, 36),
-        );
+        ui.text(198., 177. + 28. * n as f32, 620., 16., PAPER, *line);
     }
     pages(ui, 405., 394., page, total);
     if can_edit {
@@ -152,14 +145,9 @@ fn members(ui: &mut Ui, front: &Front, play: &Play, options: u8, me: i32) {
     let total = all.clone().count().div_ceil(6);
     let page = front.page.min(total.saturating_sub(1));
     let rank = ranks.iter().find(|r| r.index == front.guild.rank);
-    ui.text(
-        184.,
-        164.,
-        420.,
-        15.,
-        GOLD,
-        "成员                             职务                    状态",
-    );
+    ui.text(184., 164., 153., 15., GOLD, "成员");
+    ui.text(352., 164., 120., 15., GOLD, "职务");
+    ui.text(483., 164., 70., 15., GOLD, "状态");
     if options & 1 != 0 {
         if let Some(r) = rank {
             ui.text(

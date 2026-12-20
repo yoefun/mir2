@@ -2,6 +2,7 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 use crate::world::magic::UserMagic;
+use crate::world::siege::{SiegeState,SiegeWrite};
 use crate::item::{Inventory, Equipment};
 use crate::guild::GuildInfo;
 use crystal_shared_proto::item_types::UserItemData;
@@ -207,6 +208,8 @@ impl CharacterAssets {
 }
 
 pub trait AccountStore: Send + Sync {
+    fn load_siege(&self) -> Result<Option<SiegeState>, StoreError>;
+    fn save_siege(&self, state: &SiegeState, change: SiegeWrite<'_>) -> Result<(), StoreError>;
     fn load_refinement(&self,account:&str,index:i32)->Result<Option<Refinement>,StoreError>;
     fn load_quest_journal(&self, account:&str, index:i32)->Result<crate::quest::QuestJournal, StoreError>;
 

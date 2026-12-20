@@ -133,7 +133,7 @@ impl<P: WorldProvider> World<P> {
         let mut a = CharacterAssets::snapshot(account, stats, p);
         let bag = &mut a.inventory.slots;
         let mut result = Receipt::default();
-        let now = self.started_at_ms.saturating_add(self.time_ms);
+        let now = self.calendar_ms();
         let cfg = &self.refine_config;
         match op {
             Forge::Deposit(from, to) => {

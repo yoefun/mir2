@@ -82,7 +82,9 @@ impl<P: WorldProvider> World<P> {
                     attacker.guild_name != target.guild_name
                 }
             }
-            AttackMode::EnemyGuild => self.guilds_at_war(&attacker.guild_name, &target.guild_name),
+            AttackMode::EnemyGuild => self.guilds_at_war(&attacker.guild_name, &target.guild_name)
+                || (self.war_zone(attacker) && self.war_zone(target) && !attacker.guild_name.is_empty()
+                    && !target.guild_name.is_empty() && attacker.guild_name != target.guild_name),
             AttackMode::RedBrown => {
                 // C#: RedBrown => PKPoints >= 200 || Envir.Time < BrownTime
                 target.pk_points >= 200 || self.time_ms < target.brown_time_ms

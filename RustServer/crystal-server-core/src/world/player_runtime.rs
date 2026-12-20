@@ -269,12 +269,16 @@ impl<P: WorldProvider> World<P> {
     }
 
     pub(super) fn process_player_pk(&mut self,now:i64,events:&mut Vec<WorldEvent>){
+        let siege = self.sabuk.as_ref().filter(|s| s.state.battle.is_some_and(|b| b.active(self.calendar_ms())));
         for p in self.players.values_mut(){
             if p.pk_points>0 && now>p.next_pk_decay_ms{
                 p.pk_points-=1;
                 p.next_pk_decay_ms=now.saturating_add(pk_interval());
             }
-            let colour=super::player::name_colour(p.pk_points,now<p.brown_time_ms);
+            let mut colour=super::player::name_colour(p.pk_points,now<p.brown_time_ms);
+            if p.pk_points < 200 && now >= p.brown_time_ms && siege.is_some_and(|s| s.contains(p.map_index,p.x,p.y)) {
+                colour = 0xff008000_u32 as i32;
+            }
             if (p.pk_points,colour)!=p.sent_reputation{
                 p.sent_reputation=(p.pk_points,colour);
                 events.push(WorldEvent::ReputationChanged{session_id:p.session_id,pk_points:p.pk_points,name_colour_argb:colour});

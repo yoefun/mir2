@@ -112,6 +112,7 @@ impl Play {
                     0 => "捐献",
                     1 => "提取",
                     2 => "支出",
+                    3 => "转入税金",
                     _ => return Ok(true),
                 };
                 self.message(format!("[行会] {} {verb} {} 金币", m.name, m.amount));

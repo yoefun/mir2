@@ -60,6 +60,7 @@ impl LoginConnection {
     pub(super) fn clear_npc(&mut self) {
         self.current_storage_npc_id = None;
         self.open_npc = None;
+        self.quoted_rate = None;
         self.npc_links.clear();
     }
 
@@ -102,7 +103,8 @@ impl LoginConnection {
         out: &mut Vec<Vec<u8>>,
     ) -> io::Result<()> {
         self.open_npc = Some((npc.index, key.to_string()));
-        let rate = npc.rate as f32 / 100.0;
+        let rate = self.world.lock().unwrap().merchant_rate(self.session_id,npc);
+        self.quoted_rate = Some(rate);
         match key {
             "@BUY" | "@BUYNEW" | "@BUYSELL" | "@BUYSELLNEW" | "@BUYBACK" => {
                 let goods = if key == "@BUYBACK" {

@@ -60,22 +60,8 @@ impl<P: WorldProvider> World<P> {
                         }
                     }
 
-                    // ConquestIndex: in C# this requires the player's guild to own
-                    // the specified conquest. Guild/conquest ownership is not yet
-                    // wired into the Rust world state, so treat movements with a
-                    // positive conquest_index as gated off for now.
-                    if m.conquest_index > 0 {
-                        tracing::debug!(
-                            "[move] Map movement candidate blocked: conquest_index {} at map {} source=({}, {})",
-                            m.conquest_index,
-                            current_map_index,
-                            m.source_x,
-                            m.source_y,
-                        );
-                        return false;
-                    }
-
-                    true
+                    // 沙巴克城主行会专用入口。普通入口和密道仍由原地图记录决定。
+                    m.conquest_index <= 0 || self.owns_conquest(m.conquest_index,&player.guild_name)
                 })
             else {
                 return false;

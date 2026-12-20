@@ -17,7 +17,8 @@ bichonprovince/bichonwall/administrator|This is the palace of Bichon wall.
 @MAIN-1|这里是比奇皇宫。|<申请建会/@CreateGuild> <行会宣战/@RequestWar>|<如何建立行会/@BuildGuildExp> <行会战规则/@GuildWarExp> <申请攻城/@RequestCastleWar>
 @BUILDGUILDEXP|建立行会需要一枚沃玛号角和一百万金币。|沃玛教主藏身于沃玛寺庙深处。|<返回/@Main>
 @GUILDWAREXP|行会战由会长发起。|交战期间，在安全区外击败敌对行会成员不增加红名值。|<返回/@Main>
-@REQUESTCASTLEWAR|申请攻打沙巴克需要祖玛头像和一百万金币。|<返回/@Main>
+@REQUESTCASTLEWAR|会长须交付祖玛头像和一百万金币。申请两天后开战。|<确认交付并申请/@RequestCastleWarNow>|<返回/@Main>
+@REQUESTCASTLEWARNOW|正在核对攻城申请。|<返回/@Main>
 
 bichonprovince/bichonwall/craftslady|I am craft lady, specialized in the creation of new items.
 @MAIN|村里人手不够，正缺些制药和缝补的材料。|若有事相托，我会记在你的任务日志里。
@@ -76,5 +77,12 @@ prajnaisland/villagechief|You know. I'm already 90 years old and have lived here
 @NEXT8|一晃七十年，已没人记得深坑的位置。|可岛上的老人们一直担心它会再度出现。|<返回/@Main>
 
 mongchonprovince/sabukwall/conquest|CONQUESTOWNER 1
-@MAIN|这里是沙巴克皇宫。|<了解攻城战/@Rules>
-@RULES|行会首领可在比奇皇宫申请攻城。|攻城时请与同伴守住沙巴克皇宫。|<返回/@Main>
+@MAIN|<了解攻城战/@Rules>|<调整税率/@Tax> <提取税金/@Withdrawal>
+@RULES|会长可在比奇皇宫申请攻城。|攻城期间，皇宫中只剩一方参战行会的存活成员时，该行会占领沙巴克。|<返回/@Main>
+@WITHDRAWAL|确定把全部税金转入城主行会资金吗？|<确认转入/@Withdrawal1> <返回/@Main>
+@WITHDRAWAL1|正在核对金库。|<返回/@Main>
+@TAX|选择沙巴克商铺的税率。城主行会成员免税。|<10%/@Tax1> <15%/@Tax2> <20%/@Tax3> <25%/@Tax4>|<返回/@Main>
+@TAX1|设置税率。|<返回/@Main>
+@TAX2|设置税率。|<返回/@Main>
+@TAX3|设置税率。|<返回/@Main>
+@TAX4|设置税率。|<返回/@Main>

@@ -230,6 +230,27 @@ fn heading(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, title: &str) {
     ui.rect(x + 15., y + 48., w - 30., 1., BRONZE);
 }
 
+/// 按中文全角和拉丁半角估算行宽。先换行再分页，长文本中的金额和日期也要能读到。
+fn text_rows(lines: &[String], cells: usize) -> Vec<&str> {
+    let mut rows = Vec::new();
+    for value in lines {
+        for line in value.split('\n') {
+            let (mut start, mut width) = (0, 0);
+            for (i, ch) in line.char_indices() {
+                let size = if ch.is_ascii() { 1 } else { 2 };
+                if width > 0 && width + size > cells {
+                    rows.push(&line[start..i]);
+                    start = i;
+                    width = 0;
+                }
+                width += size;
+            }
+            rows.push(&line[start..]);
+        }
+    }
+    rows
+}
+
 fn pages(ui: &mut Ui, x: f32, y: f32, page: usize, total: usize) {
     if total < 2 {
         return;
@@ -319,4 +340,24 @@ fn settings(ui: &mut Ui, front: &Front, play: &Play) {
     ui.button(314., 510., 125., 33., "返回选角", Click::Logout);
     ui.button(450., 510., 125., 33., "退出游戏", Click::Exit);
     ui.button(586., 510., 125., 33., "继续游戏", Click::Close);
+}
+
+#[test]
+fn chinese_dialogue_preserves_siege_date_cost_and_overflow_pages() {
+    let original =
+        "比奇兄弟会 已申请攻打沙巴克，开战时间为北京时间 2026年12月22日 20:00 至 23:00。";
+    let input = vec![
+        original.to_owned(),
+        "申请攻城需要 1000000 金币和祖玛头像。".to_owned(),
+        "甲乙丙丁".repeat(55),
+    ];
+    let lines = text_rows(&input, 50);
+    assert!(lines.len() > 6);
+    assert_eq!(lines.concat(), input.concat());
+    assert!(lines.iter().all(|row| row
+        .chars()
+        .map(|c| if c.is_ascii() { 1 } else { 2 })
+        .sum::<usize>()
+        <= 50));
+    assert_eq!(text_rows(&["甲\n\n乙".into()], 50), ["甲", "", "乙"]);
 }

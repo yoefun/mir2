@@ -4,7 +4,34 @@ use crystal_server_core::world::{guild::Receipt, SessionId, World, WorldDatabase
 use crystal_shared_proto::{guild::SGuildStorageGoldChange, scene::SObjectGuildNameChanged};
 
 impl LoginConnection {
-    pub(super) fn guild_broadcast(
+    pub(in crate::connection) fn publish_siege_funds(
+        &self,
+        world: &World<WorldDatabase>,
+        guild: &crystal_server_core::guild::GuildInfo,
+        amount: u32,
+        out: &mut Vec<Vec<u8>>,
+    ) {
+        let sessions = world.guild_sessions(&guild.name);
+        if let Some(raw) = packets::encode(
+            SGuildStorageGoldChange {
+                change_type: 3,
+                amount,
+                name: "沙巴克".into(),
+            }
+            .encode(),
+        ) {
+            self.guild_broadcast(&sessions, raw, out);
+        }
+        for sid in sessions {
+            if let Some(rank) = world.player_name(sid).and_then(|name| guild.rank_of(&name)) {
+                if let Some(raw) = packets::status(Some((guild, rank))) {
+                    self.guild_broadcast(&[sid], raw, out);
+                }
+            }
+        }
+    }
+
+    pub(in crate::connection) fn guild_broadcast(
         &self,
         sessions: &[SessionId],
         raw: Vec<u8>,

@@ -768,7 +768,7 @@ impl LoginConnection {
             assets.stats.gold=i64::from(balance);
             self.store.save_progress(&assets,p.level,journal)
         });
-        let world::npc_script::Outcome{response,events,balance}=match result{
+        let world::npc_script::Outcome{mut response,events,balance}=match result{
             Ok(ok)=>ok,
             Err(reason)=>{self.send_system_chat(reason,out);return}
         };
@@ -786,6 +786,7 @@ impl LoginConnection {
             if let Ok(raw)=(SGainedGold{gold:*amount}).encode(){out.push(Self::encode_raw(raw));}
         }
         if !response.flags.is_empty(){self.flush_quest_updates(out);}
+        self.siege_page(npc,&key,&mut response,out);
         let (page,links)=book.visible_page(&response,db.as_ref());
         self.npc_links=links;
         let page=self.expand_npc_placeholders(page,Some(display(Kind::Npc,npc.index,&npc.name)));

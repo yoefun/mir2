@@ -86,14 +86,29 @@ impl<P: WorldProvider> World<P> {
         order: Order,
         account: String,
         stats: CharacterStats,
-        commit: impl FnOnce(&CharacterAssets, u16, &QuestJournal) -> Result<(), StoreError>,
+        commit: impl FnOnce(
+            &CharacterAssets,
+            u16,
+            &QuestJournal,
+            Option<&super::siege::SiegeState>,
+        ) -> Result<(), StoreError>,
     ) -> Result<Receipt, &'static str> {
         let p = self.players.get(&sid).ok_or("角色不在线")?;
         if p.dead || p.trade_partner.is_some() || !self.can_see_npc(sid, npc, 16) {
             return Err("当前无法交易");
         }
         let gold = u32::try_from(stats.gold).map_err(|_| "角色金币异常")?;
-        let rate = f32::from(npc.rate) / 100.;
+        let base = f32::from(npc.rate) / 100.;
+        let rate = self.merchant_rate(sid, npc);
+        let mut tax = 0;
+        // C# 按两次价格取整的差额入库，不对已取整的总价反推税额。
+        let mut charge = |price: &dyn Fn(f32) -> Option<u32>| {
+            let total = price(rate)?;
+            if rate != base {
+                tax = total.checked_sub(price(base)?)?;
+            }
+            Some(total)
+        };
         let mut assets = CharacterAssets::snapshot(account, stats, p);
         let inv = &mut assets.inventory;
         let mut sold = None;
@@ -143,7 +158,7 @@ impl<P: WorldProvider> World<P> {
                     .get_item_info_by_name(name)
                     .ok_or("此商品未开放")?;
                 let item = create_fresh_user_item(info, next_item_id(), count);
-                let cost = price(info, &item).buy(count, rate).ok_or("价格超出范围")?;
+                let cost = charge(&|r| price(info, &item).buy(count, r)).ok_or("价格超出范围")?;
                 Self::insert_goods(inv, info, item)?;
                 cost
             }
@@ -160,7 +175,7 @@ impl<P: WorldProvider> World<P> {
                     .provider
                     .get_item_info(item.item_index)
                     .ok_or("此物品未开放")?;
-                let cost = price(info, &item).buy(count, rate).ok_or("价格超出范围")?;
+                let cost = charge(&|r| price(info, &item).buy(count, r)).ok_or("价格超出范围")?;
                 if count < item.count {
                     item.unique_id = next_item_id();
                     item.count = count;
@@ -180,9 +195,15 @@ impl<P: WorldProvider> World<P> {
                 if info.bind & 32 != 0 || (special && info.bind & 1024 != 0) {
                     return Err("此物品无法修理");
                 }
-                let cost = price(info, item)
-                    .repair(item.count, rate, special, item.rental_information.is_some())
-                    .ok_or("此物品无需修理")?;
+                let cost = charge(&|r| {
+                    price(info, item).repair(
+                        item.count,
+                        r,
+                        special,
+                        item.rental_information.is_some(),
+                    )
+                })
+                .ok_or("此物品无需修理")?;
                 if !special {
                     item.max_dura -= (item.max_dura - item.current_dura) / 30
                 }
@@ -198,10 +219,20 @@ impl<P: WorldProvider> World<P> {
         };
         assets.stats.gold = i64::from(balance);
         let journal = self.quest_journal(sid).map_err(|_| "无法读取存档")?;
-        commit(&assets, p.level, &journal).map_err(|err| {
+        let updated = if tax > 0 {
+            let mut state = self.siege_state().cloned().ok_or("城务数据不存在")?;
+            state.treasury = state.treasury.checked_add(tax).ok_or("沙巴克金库已满")?;
+            Some(state)
+        } else {
+            None
+        };
+        commit(&assets, p.level, &journal, updated.as_ref()).map_err(|err| {
             tracing::warn!(?err, sid, "商店结算失败，未改变背包与回购列表");
             "保存失败，未扣除金币或物品"
         })?;
+        if let Some(state) = updated {
+            self.sabuk.as_mut().unwrap().state = state;
+        }
         self.players.get_mut(&sid).unwrap().inventory = assets.inventory;
         if let Some(item) = sold {
             self.add_buyback_item(sid, npc.map_index, npc.index, item);

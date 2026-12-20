@@ -291,7 +291,7 @@ impl Pair {
         let events = {
             let mut world = self.server.world.lock().unwrap();
             self.now = world.current_time_ms() as u64 + ms;
-            world.update(self.now as i64)
+            crate::simulation::advance(&mut world, self.now as i64, self.server.store.as_ref())
         };
         crate::tick::dispatch(
             &self.server.world,

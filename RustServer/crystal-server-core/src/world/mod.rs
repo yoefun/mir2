@@ -14,6 +14,7 @@ pub mod npc_script;
 pub mod commerce;
 pub mod forge;
 pub mod guild;
+pub mod siege;
 mod harvest;
 mod mining;
 pub mod consumable;
