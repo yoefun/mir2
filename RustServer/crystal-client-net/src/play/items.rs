@@ -313,8 +313,11 @@ impl Play {
             Id::TakeBackItem => {
                 let m = STakeBackItem::decode(b)?;
                 if m.success {
-                    if let Some(src) = self.bag.storage.get_mut(m.from as usize) {
-                        *src = None;
+                    if let (Some(src), Some(dst)) = (
+                        self.bag.storage.get_mut(m.from as usize),
+                        self.bag.inventory.get_mut(m.to as usize),
+                    ) {
+                        *dst = src.take();
                     }
                 } else {
                     self.message("物品无法取出")
@@ -336,8 +339,30 @@ impl Play {
                 }
             }
             Id::MoveItem => {
-                if !SMoveItem::decode(b)?.success {
+                let m = SMoveItem::decode(b)?;
+                if m.success {
+                    self.bag.moved(m);
+                } else {
                     self.message("无法移动物品")
+                }
+            }
+            Id::SplitItem1 => {
+                let m = SSplitItem1::decode(b)?;
+                if m.success {
+                    self.bag.split_from(m);
+                } else {
+                    self.message("无法拆分物品，请检查数量和空位")
+                }
+            }
+            Id::SplitItem => {
+                self.bag.split_into(SSplitItem::decode(b)?);
+            }
+            Id::MergeItem => {
+                let m = SMergeItem::decode(b)?;
+                if m.success {
+                    self.bag.merged(m);
+                } else {
+                    self.message("无法合并这些物品")
                 }
             }
             Id::DropItem => {

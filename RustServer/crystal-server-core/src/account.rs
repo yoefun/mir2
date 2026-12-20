@@ -87,6 +87,24 @@ pub struct AccountStorage {
     pub expanded_storage_expiry_binary: i64,
 }
 
+impl AccountStorage {
+    pub const CLASSIC_SIZE: usize = 80;
+
+    pub fn classic() -> Self {
+        Self {
+            slots: vec![None; Self::CLASSIC_SIZE],
+            has_expanded_storage: false,
+            expanded_storage_expiry_binary: 0,
+        }
+    }
+
+    /// 只借出普通仓位，保存时保留扩展区及原有到期时间。
+    pub fn classic_mut(&mut self) -> &mut [Option<UserItemData>] {
+        let visible = self.slots.len().min(Self::CLASSIC_SIZE);
+        &mut self.slots[..visible]
+    }
+}
+
 /// Simplified persisted mail representation for a character, roughly
 /// mirroring the C# MailInfo/ClientMail structures. This is stored in the
 /// account database and projected into SReceiveMail/ClientMail bytes when
@@ -215,6 +233,12 @@ pub trait AccountStore: Send + Sync {
 
     /// 任务奖励、经验和完成标记必须在同一事务提交，否则重连可能重复领取。
     fn save_progress(&self, assets:&CharacterAssets, level:u16, journal:&crate::quest::QuestJournal)->Result<(), StoreError>;
+
+    /// 角色和账号仓库的调拨必须一起成功。单独保存任一侧都会给异常退出留下复制或丢失物品的窗口。
+    fn save_storage_progress(
+        &self, assets: &CharacterAssets, level: u16, journal: &crate::quest::QuestJournal,
+        storage: &AccountStorage,
+    ) -> Result<(), StoreError>;
 
     fn save_trade(&self,_changes:&[CharacterAssets;2])->Result<(),StoreError>{
         Err(io::Error::new(io::ErrorKind::Unsupported,"此存储不支持双人交易事务").into())

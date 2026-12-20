@@ -17,6 +17,7 @@ use std::{fs, path::Path, time::Duration};
 use tempfile::TempDir;
 mod consumables;
 mod guild;
+mod inventory;
 mod mine;
 mod npc;
 mod quests;

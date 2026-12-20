@@ -15,6 +15,8 @@ use crate::item_types::{ItemInfoData, UserItemData};
 
 mod client;
 pub use client::*;
+mod stack;
+pub use stack::*;
 
 #[derive(Clone, Debug)]
 pub struct SNewItemInfo {
@@ -170,74 +172,6 @@ impl SMergeItem {
             id_from,
             id_to,
             success,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct SSplitItem {
-    pub grid: u8,
-    pub unique_id: u64,
-    pub count: u16,
-}
-
-impl SSplitItem {
-    pub fn encode(&self) -> io::Result<RawPacket> {
-        let mut buf = Vec::new();
-        buf.push(self.grid);
-        write_u64_le(&mut buf, self.unique_id)?;
-        write_u16_le(&mut buf, self.count)?;
-        Ok(RawPacket {
-            id: ServerPacketId::SplitItem as i16,
-            payload: buf,
-        })
-    }
-
-    pub fn decode(payload: &[u8]) -> io::Result<Self> {
-        let mut c = std::io::Cursor::new(payload);
-        let mut one = [0u8; 1];
-        c.read_exact(&mut one)?;
-        let grid = one[0];
-        let unique_id = read_u64_le(&mut c)?;
-        let count = read_u16_le(&mut c)?;
-        Ok(SSplitItem {
-            grid,
-            unique_id,
-            count,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct SSplitItem1 {
-    pub grid: u8,
-    pub unique_id: u64,
-    pub count: u16,
-}
-
-impl SSplitItem1 {
-    pub fn encode(&self) -> io::Result<RawPacket> {
-        let mut buf = Vec::new();
-        buf.push(self.grid);
-        write_u64_le(&mut buf, self.unique_id)?;
-        write_u16_le(&mut buf, self.count)?;
-        Ok(RawPacket {
-            id: ServerPacketId::SplitItem1 as i16,
-            payload: buf,
-        })
-    }
-
-    pub fn decode(payload: &[u8]) -> io::Result<Self> {
-        let mut c = std::io::Cursor::new(payload);
-        let mut one = [0u8; 1];
-        c.read_exact(&mut one)?;
-        let grid = one[0];
-        let unique_id = read_u64_le(&mut c)?;
-        let count = read_u16_le(&mut c)?;
-        Ok(SSplitItem1 {
-            grid,
-            unique_id,
-            count,
         })
     }
 }

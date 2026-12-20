@@ -315,37 +315,13 @@ impl LoginConnection {
                 Vec::new()
             };
 
-            let mut account_storage = if let Some(ref account_id) = self.account_id {
-                match self.store.load_account_storage(account_id) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => {
-                        let s = AccountStorage {
-                            slots: vec![None; 80],
-                            has_expanded_storage: false,
-                            expanded_storage_expiry_binary: 0,
-                        };
-                        let _ = self.store.save_account_storage(account_id, &s);
-                        s
-                    }
-                    Err(_) => AccountStorage {
-                        slots: vec![None; 80],
-                        has_expanded_storage: false,
-                        expanded_storage_expiry_binary: 0,
-                    },
-                }
-            } else {
-                AccountStorage {
-                    slots: vec![None; 80],
-                    has_expanded_storage: false,
-                    expanded_storage_expiry_binary: 0,
-                }
-            };
-
-            // 扩展仓库旧档保留在数据库中，1.76 只展示普通仓库。
-            account_storage.slots.truncate(80);
+            // 登录只展示普通仓库。首次调拨再创建账号记录，读取失败时不覆盖旧仓库。
+            let mut account_storage = self.account_id.as_deref()
+                .and_then(|id| self.store.load_account_storage(id).ok().flatten())
+                .unwrap_or_else(AccountStorage::classic);
+            account_storage.slots.truncate(AccountStorage::CLASSIC_SIZE);
             account_storage.has_expanded_storage = false;
             account_storage.expanded_storage_expiry_binary = 0;
-            account_storage.slots.truncate(80);
 
             let experience_for_world = stats_opt
                 .as_ref()

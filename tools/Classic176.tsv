@@ -135,3 +135,11 @@ PK	和平模式、非法模式与安全区	connection::tests::skills::duel::peac
 攻城	会长对话确认、扣费和重启恢复	connection::tests::guild::siege::siege_application_is_leader_only_requires_confirmation_and_recovers_a_single_payment
 界面	中文攻城时间、费用、空行与长文分页	dialogs::chinese_dialogue_preserves_siege_date_cost_and_overflow_pages
 攻城	北京时间跨月与三小时攻城窗口	world::siege::state::tests::two_beijing_calendar_days_cross_month_and_midnight_without_changing_the_three_hour_window
+背包	零数量、同编号、绑定限制和满包拒绝	connection::tests::inventory::denied_stacks_reject_zero_self_merge_binding_mismatch_and_a_full_grid
+仓库	装备栏与仓库分离、护身符合并和过期对话	connection::tests::inventory::equipment_is_not_storage_and_only_equipped_amulets_can_merge
+背包	拆分顺序、新编号、部分合并和重登	connection::tests::inventory::split_confirms_before_the_fresh_instance_and_partial_merges_keep_both_ids
+仓库	拆分、换位、跨栏合并与保留扩展格	connection::tests::inventory::storage_split_move_and_cross_grid_merge_keep_the_hidden_expansion_intact
+仓库	写库失败整笔回滚、重试和重登防重复	connection::tests::inventory::storage_write_failure_rolls_back_character_and_retries_without_duplication
+背包	快捷栏优先级和剩余空格	inventory::split_prefers_the_correct_quick_slots_before_bag_fallback
+协议	仓库编号、拆分双回包和合并字节顺序	item::stack::split_and_merge_follow_dotnet_grid_ids_acknowledgements_and_optional_items
+界面	背包按钮、拆分数量、回车和物品替换保护	tests::bag_buttons_check_split_amount_enter_and_replaced_items_before_a_move

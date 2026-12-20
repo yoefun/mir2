@@ -59,7 +59,7 @@ pub(crate) struct Front {
     pub quest: Option<i32>,
     pub reward: Option<usize>,
     pub confirm_item: Option<u64>,
-    pub move_from: Option<(usize, u64)>,
+    pub items: super::dialogs::inventory::Controls,
     pub base_dirty: bool,
     pub popup_dirty: bool,
     pub chat_history: bool,
@@ -96,7 +96,7 @@ impl Default for Front {
             quest: None,
             reward: None,
             confirm_item: None,
-            move_from: None,
+            items: default(),
             base_dirty: true,
             popup_dirty: true,
             chat_history: false,
@@ -159,7 +159,7 @@ impl Front {
         self.quest = None;
         self.reward = None;
         self.confirm_item = None;
-        self.move_from = None;
+        self.reset_items();
         self.focus = None;
         self.popup_dirty = true;
         self.preedit.clear();
@@ -200,13 +200,12 @@ pub(crate) enum Click {
     Panel(Panel),
     Close,
     Page(i8),
-    Slot(usize),
+    Item(super::dialogs::inventory::Command),
     Spell(u8),
     Quest(i32),
     Reward(i32, usize),
     Activate,
     Drop,
-    Move(usize),
     Invite,
     AddFriend,
     OfferGold,
@@ -311,7 +310,9 @@ pub(crate) fn keyboard(
         return;
     }
     if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
-        if front.focus == Some(Field::Account) {
+        if front.items.splitting && front.focus == Some(Field::Amount) {
+            send.send(Click::Item(super::dialogs::inventory::Command::Confirm));
+        } else if front.focus == Some(Field::Account) {
             send.send(Click::Focus(Field::Password));
         } else if front.mode == Mode::Game && front.focus.is_none() {
             send.send(Click::Focus(Field::Chat));
@@ -444,7 +445,10 @@ pub(crate) fn act(
                         }
                     }
                     Mode::Game => {
-                        if front.focus.take().is_some() {
+                        if front.items.source.is_some() {
+                            front.reset_items();
+                            front.popup_dirty = true;
+                        } else if front.focus.take().is_some() {
                             front.preedit.clear();
                         } else if front.panel.is_some() {
                             super::dialogs::close(&mut front, &mut link);

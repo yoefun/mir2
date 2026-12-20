@@ -1,5 +1,8 @@
+mod controls;
 use super::*;
+pub(crate) use controls::{action, Command, Controls};
 use crystal_client_asset::classic::{Library, Picture};
+use crystal_client_net::play::ItemGrid;
 use crystal_shared_proto::item_types::UserItemData;
 
 pub(super) fn icon(ui: &mut Ui, play: &Play, item: &UserItemData, x: f32, y: f32, size: f32) {
@@ -61,7 +64,9 @@ fn attributes(play: &Play, item: &UserItemData) -> String {
 
 pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
     let bag = &play.bag;
-    let title = if let Some((from, _)) = front.move_from {
+    let title = if let Some((ItemGrid::Inventory, from, _)) =
+        front.items.source.filter(|_| !front.items.splitting)
+    {
         format!("从第 {} 格移动到…", from + 1)
     } else {
         format!(
@@ -84,7 +89,7 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
             47.,
             46.,
             if slot.is_none() { &key } else { "" },
-            Click::Slot(i),
+            Click::Item(Command::Select(ItemGrid::Inventory, i)),
             Some(i) == front.slot,
         );
         if let Some(item) = slot {
@@ -160,7 +165,20 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
                 Service::BuySell | Service::Sell => "出售一件",
                 _ => return,
             };
-            ui.button(569., 526., 126., 32., act, Click::Activate);
+            if play.merchant.service == Service::Storage {
+                controls::buttons(
+                    ui,
+                    front,
+                    ItemGrid::Inventory,
+                    n,
+                    item,
+                    569.,
+                    act,
+                    Click::Activate,
+                );
+            } else {
+                ui.button(569., 526., 126., 32., act, Click::Activate);
+            }
         } else if front.panel == Some(Panel::Social) {
             if let Some(to) = play.social.offered.iter().position(Option::is_none) {
                 ui.button(
@@ -178,39 +196,15 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
                 .get(&item.item_index)
                 .and_then(|info| bag.slot_for(info.item_type))
                 .is_some();
-            ui.button(
+            controls::buttons(
+                ui,
+                front,
+                ItemGrid::Inventory,
+                n,
+                item,
                 569.,
-                526.,
-                126.,
-                32.,
                 if equip { "穿戴" } else { "使用" },
                 Click::Activate,
-            );
-            ui.button(
-                708.,
-                526.,
-                126.,
-                32.,
-                if front.move_from.is_none() {
-                    "移动"
-                } else {
-                    "取消移动"
-                },
-                Click::Move(n),
-            );
-            let confirm = front.confirm_item == Some(item.unique_id);
-            ui.select(
-                847.,
-                526.,
-                126.,
-                32.,
-                if confirm {
-                    "确认丢弃一件"
-                } else {
-                    "丢弃"
-                },
-                Click::Drop,
-                confirm,
             );
         }
     } else {
@@ -221,6 +215,58 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
             15.,
             MUTED,
             "选择物品查看属性。前六格可用数字键操作。",
+        );
+    }
+}
+
+pub(super) fn storage(ui: &mut Ui, front: &Front, play: &Play) {
+    use ItemGrid::Storage;
+    ui.title(0, 68., 132., 1.12);
+    let selected = front
+        .items
+        .store
+        .and_then(|i| Some((i, play.bag.storage.get(i)?.as_ref()?)));
+    let hint = if let Some((_, item)) = selected {
+        format!(
+            "{}  × {}",
+            brief(play.bag.name(item.item_index), 14),
+            item.count
+        )
+    } else {
+        "选择仓库物品取回、移动或拆分".to_owned()
+    };
+    ui.text(173., 130., 304., 14., PAPER, hint);
+    let total = play.bag.storage.len().min(80).div_ceil(40);
+    let page = front.page.min(total.saturating_sub(1));
+    for (i, item) in play.bag.storage.iter().enumerate().skip(page * 40).take(40) {
+        let (x, y) = (
+            68. + 53. * (i % 8) as f32,
+            174. + 54. * ((i % 40) / 8) as f32,
+        );
+        ui.select(
+            x,
+            y,
+            49.,
+            49.,
+            "",
+            Click::Item(Command::Select(Storage, i)),
+            front.items.store == Some(i),
+        );
+        if let Some(it) = item {
+            icon(ui, play, it, x + 8., y + 8., 32.);
+        }
+    }
+    pages(ui, 175., 465., page, total);
+    if let Some((i, it)) = selected {
+        controls::buttons(
+            ui,
+            front,
+            Storage,
+            i,
+            it,
+            68.,
+            "取回",
+            Click::Item(Command::Take(i)),
         );
     }
 }

@@ -496,25 +496,28 @@ impl SqliteAccountStore {
         account_id: &str,
         storage: &AccountStorage,
     ) -> Result<(), StoreError> {
+        self.with_conn(|conn| Self::write_storage(conn, account_id, storage))
+    }
+
+    fn write_storage(
+        conn: &Connection,
+        account_id: &str,
+        storage: &AccountStorage,
+    ) -> Result<(), StoreError> {
         let stored = StoredAccountStorage {
-            slots: encode_item_slots(&storage.slots)
-                .map_err(StoreError::Io)?,
+            slots: encode_item_slots(&storage.slots).map_err(StoreError::Io)?,
             has_expanded_storage: storage.has_expanded_storage,
             expanded_storage_expiry_binary: storage.expanded_storage_expiry_binary,
         };
-
         let json = serde_json::to_string(&stored)
             .map_err(|e| StoreError::Serde(e.to_string()))?;
-
-        self.with_conn(|conn| {
-            Self::map_sql_err(conn.execute(
-                "INSERT INTO account_storage (account_id, storage_json)
-                 VALUES (?1, ?2)
-                 ON CONFLICT(account_id) DO UPDATE SET storage_json = excluded.storage_json",
-                (account_id, &json),
-            ))?;
-            Ok(())
-        })
+        Self::map_sql_err(conn.execute(
+            "INSERT INTO account_storage (account_id, storage_json)
+             VALUES (?1, ?2)
+             ON CONFLICT(account_id) DO UPDATE SET storage_json = excluded.storage_json",
+            (account_id, &json),
+        ))?;
+        Ok(())
     }
 }
 
@@ -551,6 +554,18 @@ impl AccountStore for SqliteAccountStore {
         self.with_conn(|conn| {
             let tx = Self::map_sql_err(conn.unchecked_transaction())?;
             Self::write_progress(&tx, assets, level, journal)?;
+            Self::map_sql_err(tx.commit())
+        })
+    }
+
+    fn save_storage_progress(
+        &self, assets: &CharacterAssets, level: u16, journal: &QuestJournal,
+        storage: &AccountStorage,
+    ) -> Result<(), StoreError> {
+        self.with_conn(|conn| {
+            let tx = Self::map_sql_err(conn.unchecked_transaction())?;
+            Self::write_progress(&tx, assets, level, journal)?;
+            Self::write_storage(&tx, &assets.account, storage)?;
             Self::map_sql_err(tx.commit())
         })
     }
@@ -1602,6 +1617,14 @@ impl AccountStore for AsyncAccountStore {
     }
     fn load_quest_journal(&self, account:&str, index:i32)->Result<QuestJournal,StoreError>{
         self.sync_store().load_quest_journal(account,index)
+    }
+
+    fn save_storage_progress(
+        &self, assets: &CharacterAssets, level: u16, journal: &QuestJournal,
+        storage: &AccountStorage,
+    ) -> Result<(), StoreError> {
+        self.flush_character(&assets.account, assets.index)?;
+        self.sync_store().save_storage_progress(assets, level, journal, storage)
     }
 
     fn save_progress(&self, assets:&CharacterAssets, level:u16, journal:&QuestJournal)->Result<(),StoreError>{

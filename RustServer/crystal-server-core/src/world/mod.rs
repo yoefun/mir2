@@ -12,6 +12,7 @@ pub mod content;
 
 pub mod npc_script;
 pub mod commerce;
+pub mod inventory;
 pub mod forge;
 pub mod guild;
 pub mod siege;

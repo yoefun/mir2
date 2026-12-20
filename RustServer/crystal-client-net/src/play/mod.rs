@@ -3,6 +3,8 @@ mod actions;
 mod guild;
 pub use guild::{GuildAction, GuildPrompt};
 mod items;
+mod stack;
+pub use crystal_shared_proto::item::ItemGrid;
 mod objects;
 mod quests;
 mod social;

@@ -299,3 +299,109 @@ fn guild_panel_commits_chinese_text_before_confirmation_and_checks_treasury_perm
     assert!(app.world().resource::<Front>().guild.confirm.is_none());
     assert_eq!(app.world().resource::<Front>().value(Field::Amount), "");
 }
+
+#[test]
+fn bag_buttons_check_split_amount_enter_and_replaced_items_before_a_move() {
+    use crate::dialogs::inventory::{self, Command::*};
+    use crystal_client_net::play::{Action, ItemGrid::Inventory};
+    use crystal_shared_proto::item_types::{AwakeData, StatsMap, UserItemData};
+    let mut app = app();
+    login_role(&mut app);
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.phase = Phase::Playing;
+    link.session.play.user = Some(hero());
+    let slots = &mut link.session.play.bag.inventory;
+    *slots = vec![None; 46];
+    slots[8] = Some(UserItemData {
+        unique_id: 1001,
+        item_index: 658,
+        current_dura: 0,
+        max_dura: 0,
+        count: 9,
+        soul_bound_id: -1,
+        identified: true,
+        cursed: false,
+        slots: vec![],
+        gem_count: 0,
+        added_stats: StatsMap { entries: vec![] },
+        awake: AwakeData {
+            awake_type: 0,
+            values: vec![],
+        },
+        refined_value: 0,
+        refine_added: 0,
+        refine_success_chance: 0,
+        wedding_ring: 0,
+        expire_info: None,
+        rental_information: None,
+        is_shop_item: false,
+        sealed_info: None,
+        gm_made: false,
+    });
+    app.update();
+    app.update();
+    click(&mut app, Click::Panel(Panel::Inventory));
+    click(&mut app, Click::Item(Select(Inventory, 8)));
+    let world = app.world_mut();
+    let mut buttons = world.query::<(&Click, &mut Interaction)>();
+    let (_, mut button) = buttons
+        .iter_mut(world)
+        .find(|(c, _)| matches!(c, Click::Item(Split(Inventory, 8))))
+        .expect("可叠加物品应有拆分按钮");
+    *button = Interaction::Pressed;
+    app.update();
+    let mut front = app.world_mut().resource_mut::<Front>();
+    assert_eq!(front.focus, Some(Field::Amount));
+    assert_eq!(front.value(Field::Amount), "4");
+    front.replace(Field::Amount, "9");
+    let key = |app: &mut App| {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset(KeyCode::Enter);
+    };
+    key(&mut app);
+    assert_eq!(
+        app.world()
+            .resource::<Link>()
+            .session
+            .play
+            .messages
+            .back()
+            .unwrap(),
+        "拆分数量必须小于原数量"
+    );
+    let mut front = app.world_mut().resource_mut::<Front>();
+    assert!(front.items.splitting);
+    front.replace(Field::Amount, "3");
+    app.world_mut()
+        .resource_scope(|world, mut front: Mut<Front>| {
+            let play = &world.resource::<Link>().session.play;
+            assert_eq!(
+                inventory::action(Confirm, &mut front, play).unwrap(),
+                Some(Action::Split(Inventory, 8, 3))
+            );
+            assert!(front.items.source.is_none());
+            assert_eq!(front.value(Field::Amount), "");
+        });
+    click(&mut app, Click::Item(Select(Inventory, 8)));
+    click(&mut app, Click::Item(Move(Inventory, 8)));
+    app.world_mut()
+        .resource_mut::<Link>()
+        .session
+        .play
+        .bag
+        .inventory[8]
+        .as_mut()
+        .unwrap()
+        .unique_id = 1002;
+    app.world_mut()
+        .resource_scope(|world, mut front: Mut<Front>| {
+            let play = &world.resource::<Link>().session.play;
+            assert!(inventory::action(Select(Inventory, 9), &mut front, play).is_err());
+            assert!(front.items.source.is_none());
+        });
+}

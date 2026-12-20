@@ -3,6 +3,7 @@
 pub mod classic;
 pub mod terrain;
 pub mod movement;
+pub mod inventory;
 pub mod locale;
 pub mod price;
 

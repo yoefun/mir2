@@ -1,7 +1,7 @@
 //! 弹窗只持有选择状态。价格、数量、可用服务与任务来自已收到的服务端数据。
 mod character;
 pub(crate) mod guild;
-mod inventory;
+pub(crate) mod inventory;
 mod npc;
 mod social;
 use crate::{
@@ -97,18 +97,7 @@ pub(crate) fn action(cmd: &Click, front: &mut Front, link: &mut Link) -> io::Res
             front.quest = Some(*id);
             front.reward = Some(*n);
         }
-        Click::Slot(n) => {
-            front.confirm_item = None;
-            if let Some((from, id)) = front.move_from.take() {
-                if item(from)?.unique_id != id {
-                    return Err(invalid("物品已变更，请重新选择"));
-                }
-                if from != *n {
-                    send = Some(Action::Move(from, *n));
-                }
-            }
-            front.slot = Some(*n);
-        }
+        Click::Item(command) => send = inventory::action(*command, front, play)?,
         Click::Activate => {
             if let Some(i) = front.slot {
                 item(i)?;
@@ -144,18 +133,8 @@ pub(crate) fn action(cmd: &Click, front: &mut Front, link: &mut Link) -> io::Res
                 } else {
                     Action::Use(i)
                 });
-                front.slot = None;
-                front.confirm_item = None;
-                front.move_from = None;
+                front.reset_items();
             }
-        }
-        Click::Move(from) => {
-            front.confirm_item = None;
-            front.move_from = if front.move_from.is_some() {
-                None
-            } else {
-                Some((*from, item(*from)?.unique_id))
-            };
         }
         Click::Drop => {
             if let Some(n) = front.slot {
@@ -167,7 +146,6 @@ pub(crate) fn action(cmd: &Click, front: &mut Front, link: &mut Link) -> io::Res
                 } else {
                     front.confirm_item = Some(id);
                 }
-                front.move_from = None;
             }
         }
         Click::Invite | Click::AddFriend => {
@@ -203,7 +181,7 @@ pub(crate) fn action(cmd: &Click, front: &mut Front, link: &mut Link) -> io::Res
         Click::Play(action) => {
             front.confirm_item = None;
             if matches!(action, Action::Call(_)) {
-                front.slot = None;
+                front.reset_items();
                 front.page = 0;
             }
             update = matches!(

@@ -40,6 +40,7 @@ pub mod hero;
 pub mod group;
 pub mod guild;
 pub mod item;
+mod inventory;
 pub mod trade;
 pub mod friend;
 pub mod ranking;

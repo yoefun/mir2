@@ -32,6 +32,8 @@ pub enum Action {
     Use(usize),
     Unequip(usize),
     Move(usize, usize),
+    Arrange(ItemGrid, usize, ItemGrid, usize),
+    Split(ItemGrid, usize, u16),
     Drop(usize),
     Store(usize),
     Take(usize),
@@ -462,6 +464,8 @@ impl Play {
                 }
                 .encode()?
             }
+            Arrange(from, i, to, j) => self.arrange_packet(from, i, to, j)?,
+            Split(grid, i, count) => self.split_packet(grid, i, count)?,
             Move(from, to) if from < self.bag.inventory.len() && to < self.bag.inventory.len() => {
                 CMoveItem {
                     grid: 1,

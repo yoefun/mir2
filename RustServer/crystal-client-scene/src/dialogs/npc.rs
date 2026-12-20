@@ -11,23 +11,7 @@ pub(super) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
     match merchant.service {
         Service::Storage => {
             inventory::draw(ui, front, play);
-            ui.title(0, 68., 132., 1.12);
-            ui.text(173., 130., 304., 14., PAPER, "点击仓库中的物品取回");
-            let total = play.bag.storage.len().min(80).div_ceil(40);
-            let page = front.page.min(total.saturating_sub(1));
-            for (i, item) in play.bag.storage.iter().enumerate().skip(page * 40).take(40) {
-                let (x, y) = (
-                    68. + 53. * (i % 8) as f32,
-                    174. + 54. * ((i % 40) / 8) as f32,
-                );
-                if let Some(it) = item {
-                    ui.button(x, y, 49., 49., "", Click::Play(Action::Take(i)));
-                    inventory::icon(ui, play, it, x + 8., y + 8., 32.);
-                } else {
-                    ui.rect(x, y, 49., 49., INK);
-                }
-            }
-            pages(ui, 175., 465., page, total);
+            inventory::storage(ui, front, play);
         }
         Service::Buy | Service::BuySell => {
             if merchant.service == Service::BuySell {
