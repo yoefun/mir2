@@ -18,6 +18,7 @@ pub struct Probe {
     stationary_frames: usize,
     out_of_cache: usize,
     hero_visits: u32,
+    origin: Option<Vec2>,
     tiles: Vec<usize>,
 }
 struct Sample {
@@ -29,22 +30,38 @@ struct Sample {
     uploaded: usize,
     missed: usize,
     tiles: usize,
+    camera: Vec2,
+    phase: &'static str,
 }
 
 impl Probe {
+    pub fn first_body_visible(&self) -> bool {
+        self.hero_visits == 1 && self.stationary_frames >= 30
+    }
+
     pub fn ready(&self) -> bool {
-        self.stationary_frames >= WARMUP + SAMPLES
+        self.hero_visits > 0 && self.stationary_frames >= WARMUP + SAMPLES
     }
 
     pub fn finish(&self, state: &Scenario) {
         assert!(self.ready() && self.tiles.len() >= 3, "地图采样不完整");
         let mut data =
-            "step\tvisit\treal_us\tdt_us\tpending\tuploaded\tmissed\ttile_uploads\n".to_owned();
+            "step\tvisit\treal_us\tdt_us\tpending\tuploaded\tmissed\ttile_uploads\tcamera_x\tcamera_y\tphase\n".to_owned();
         for f in &self.samples {
             writeln!(
                 data,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                f.step, f.visit, f.real_us, f.dt_us, f.pending, f.uploaded, f.missed, f.tiles
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                f.step,
+                f.visit,
+                f.real_us,
+                f.dt_us,
+                f.pending,
+                f.uploaded,
+                f.missed,
+                f.tiles,
+                f.camera.x,
+                f.camera.y,
+                f.phase
             )
             .unwrap();
         }
@@ -52,9 +69,7 @@ impl Probe {
         let mut times: Vec<_> = self
             .samples
             .iter()
-            .filter(|s| s.visit == 1 && s.step == 17)
-            .skip(WARMUP)
-            .take(SAMPLES)
+            .filter(|s| s.phase == "sample")
             .map(|s| s.dt_us)
             .collect();
         assert_eq!(times.len(), SAMPLES);
@@ -66,7 +81,7 @@ impl Probe {
             "比奇静止 {} 帧，帧间隔 P50 {:.2} ms，P95 {:.2} ms，P99 {:.2} ms\n\
              三次进图地形上传帧数 {:?}，静止后缓存外贴图 {} 张\n\
              累计上传 {} 帧，未能解码 {} 帧，异步队列峰值 {}\n\
-            主角身体与名称同时可见的进图次数 {}\n",
+            主角身体与名称同时可见的进图次数 {}，采样及预热期间相机坐标保持不变\n",
             times.len(),
             percentile(50),
             percentile(95),
@@ -82,6 +97,7 @@ impl Probe {
         println!("{report}");
         assert_eq!(self.hero_visits, self.visits, "有进图期间未显示主角或名称");
         assert!(peak <= 96);
+        assert_eq!(last.missed, 0, "联调中存在未能解码的图片");
         assert!(self.tiles[0] > 0, "首次进入场景没有地形上传记录");
         assert_eq!(self.out_of_cache, 0, "静态精灵正在显示的图像被提前淘汰");
     }
@@ -96,6 +112,7 @@ pub fn record(
     sprites: Query<(&Handle<Image>, &InheritedVisibility), With<Sprite>>,
     labels: Query<(&Text, &Parent, &InheritedVisibility), Without<Node>>,
     children: Query<&Children>,
+    camera: Query<&Transform, With<Camera2d>>,
 ) {
     let in_game = *scene.get() == SceneState::Game;
     if in_game && !probe.in_game {
@@ -127,7 +144,22 @@ pub fn record(
             probe.hero_visits = visit;
         }
     }
+    let camera = camera.single().translation.truncate();
+    let stationary = visit == 1 && scenario.step == 17 && probe.hero_visits > 0 && !probe.ready();
+    let phase = if probe.hero_visits < visit {
+        "loading"
+    } else if stationary && probe.stationary_frames < WARMUP {
+        "warmup"
+    } else if stationary {
+        "sample"
+    } else if scenario.step == 18 {
+        "walk"
+    } else {
+        "play"
+    };
     probe.samples.push(Sample {
+        phase,
+        camera,
         step: scenario.step,
         visit,
         real_us: time.elapsed().as_micros() as u64,
@@ -137,7 +169,9 @@ pub fn record(
         missed: cache.missed,
         tiles: cache.tile_uploads,
     });
-    if visit == 1 && scenario.step == 17 {
+    if stationary {
+        let origin = *probe.origin.get_or_insert(camera);
+        assert_eq!(origin, camera, "比奇静止采样阶段主角在移动");
         probe.stationary_frames += 1;
         if probe.stationary_frames == WARMUP + SAMPLES {
             let resident: HashSet<_> = cache.resident_images().collect();
@@ -149,5 +183,48 @@ pub fn record(
                 .collect::<HashSet<_>>()
                 .len();
         }
+    }
+}
+
+/// 在帧率采样后才发出一次真实方向输入。随机刷出的怪物占格时改试其他方向。
+#[derive(Default)]
+pub struct Walk {
+    origin: Option<Vec2>,
+    direction: usize,
+    attempt: Option<(KeyCode, Vec2, u64)>,
+    destination: Option<Vec2>,
+}
+
+impl Walk {
+    pub fn advance(&mut self, keys: &mut ButtonInput<KeyCode>, camera: Vec2, now: u64) -> bool {
+        let from = *self.origin.get_or_insert(camera);
+        if let Some((key, to, start)) = self.attempt {
+            keys.release(key);
+            if camera == to {
+                self.destination = Some(to);
+                return true;
+            }
+            if now.saturating_sub(start) < 1100 {
+                return false;
+            }
+            assert_eq!(camera, from, "单步行走后没有停在相邻格");
+        }
+        let choices = [
+            (KeyCode::KeyA, Vec2::new(-48., 0.)),
+            (KeyCode::KeyS, Vec2::new(0., -32.)),
+            (KeyCode::KeyD, Vec2::new(48., 0.)),
+            (KeyCode::KeyW, Vec2::new(0., 32.)),
+        ];
+        let (key, delta) = *choices
+            .get(self.direction)
+            .expect("出生点四个方向均无法行走");
+        self.direction += 1;
+        self.attempt = Some((key, from + delta, now));
+        keys.press(key);
+        false
+    }
+
+    pub fn verify(&self, camera: Vec2) {
+        assert_eq!(self.destination, Some(camera), "单步移动后坐标在重登时改变");
     }
 }

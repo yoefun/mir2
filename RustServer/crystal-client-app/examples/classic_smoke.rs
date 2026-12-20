@@ -28,6 +28,7 @@ struct Scenario {
     age: u32,
     started: Instant,
     out: PathBuf,
+    walk: profile::Walk,
 }
 
 fn main() {
@@ -61,6 +62,7 @@ fn main() {
             step: 0,
             age: 0,
             started: Instant::now(),
+            walk: default(),
             out,
         })
         .init_resource::<profile::Probe>()
@@ -72,6 +74,9 @@ fn main() {
 
 fn drive(
     mut state: ResMut<Scenario>,
+    mut commands: Commands,
+    mut cover: Local<Option<(Entity, u32)>>,
+    cameras: Query<&Transform, With<Camera2d>>,
     mut peer: Local<Option<peer::Peer>>,
     probe: Res<profile::Probe>,
     scene: Res<State<SceneState>>,
@@ -128,18 +133,29 @@ fn drive(
         }
         assert_eq!(count, 1, "步骤 {step} 未命中唯一的按钮 ({x}, {y})");
     };
+    if step == 18
+        && state.out.join("game.png").is_file()
+        && !state
+            .walk
+            .advance(&mut keys, cameras.single().translation.truncate(), now)
+    {
+        return;
+    }
     let mut enter = |code: KeyCode| {
         keys.press(code);
         keys.release(code);
     };
     let mut type_in = |s: &str| {
         for c in s.chars() {
-            input.send(KeyboardInput {
-                key_code: KeyCode::KeyA,
-                logical_key: Key::Character(c.to_string().into()),
-                state: ButtonState::Pressed,
-                window,
-            });
+            // 与操作系统一样成对发送，避免按键状态在登录后被当作移动输入。
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                input.send(KeyboardInput {
+                    key_code: KeyCode::KeyA,
+                    logical_key: Key::Character(c.to_string().into()),
+                    state,
+                    window,
+                });
+            }
         }
     };
     let mut capture = |name: &'static str| {
@@ -152,6 +168,21 @@ fn drive(
                 let mut error = None;
                 if rgb.dimensions() != (1024, 768) {
                     error = Some("窗口尺寸错误");
+                }
+                if name == "cover" {
+                    // 两侧应被挡住，中央仍有角色的半透明像素。跳过头顶姓名和脚下阴影。
+                    let intensity = |x, y| *rgb.get_pixel(x, y).0.iter().max().unwrap();
+                    let border = (270..315)
+                        .flat_map(|y| [470, 475, 549, 554].map(|x| intensity(x, y)))
+                        .filter(|&v| v < 15)
+                        .count();
+                    let body = (266..315)
+                        .flat_map(|y| (494..530).map(move |x| intensity(x, y)))
+                        .filter(|v| (45..190).contains(v))
+                        .count();
+                    if border < 130 || body < 80 {
+                        error = Some("建筑遮挡下主角身体或头发不可见");
+                    }
                 }
                 if name == "game" {
                     // 比奇出生区在整个视口都有地砖，背景清屏色不能成片出现在画面边缘。
@@ -207,6 +238,34 @@ fn drive(
             .unwrap();
     };
     let wait = |name: &str| !state.out.join(format!("{name}.png")).is_file();
+    // 首次进图的预热期，在地形与主角补绘层之间放入黑色遮挡物。仅在联调程序创建。
+    if step == 17 && probe.first_body_visible() {
+        if wait("cover") {
+            let (_, start) = *cover.get_or_insert_with(|| {
+                let camera = cameras.single().translation;
+                let entity = commands
+                    .spawn(SpriteBundle {
+                        sprite: Sprite {
+                            color: Color::BLACK,
+                            custom_size: Some(Vec2::new(96., 120.)),
+                            ..default()
+                        },
+                        transform: Transform::from_xyz(camera.x, camera.y + 90., 90.),
+                        ..default()
+                    })
+                    .id();
+                (entity, state.age)
+            });
+            if state.age == start + 6 {
+                capture("cover");
+            }
+            return;
+        }
+        if let Some((e, _)) = cover.take() {
+            commands.entity(e).despawn();
+            return;
+        }
+    }
     match step {
         0 if state.age >= 35 => capture("login"),
         1 if !wait("login") => click(488., 440.),
@@ -261,6 +320,7 @@ fn drive(
         32 if has("返回选角") => click(370., 524.),
         33 if *scene.get() == SceneState::Select && has("玛法旅人") => click(695., 622.),
         34 if *scene.get() == SceneState::Game && has("玛法旅人") && state.age >= 25 => {
+            state.walk.verify(cameras.single().translation.truncate());
             enter(KeyCode::KeyC)
         }
         35 if has("人物属性") && has("背包负重") && has("布衣") && has("木剑") => {
@@ -279,6 +339,7 @@ fn drive(
         41 if has("返回选角") => click(370., 524.),
         42 if *scene.get() == SceneState::Select && has("玛法旅人") => click(695., 622.),
         43 if *scene.get() == SceneState::Game && has("玛法旅人") && state.age >= 25 => {
+            state.walk.verify(cameras.single().translation.truncate());
             enter(KeyCode::KeyQ)
         }
         44 if has("任务日志") && has("进行中 1") && has("找工艺师 朱德交付") => {
@@ -322,7 +383,7 @@ fn drive(
             probe.finish(&state);
             std::fs::write(
                 state.out.join("passed.txt"),
-                "登录、注册、建角、地图、背包、穿戴、人物属性、聊天、接取任务、重登交付、后续任务、两端互邀组队、移出和离队均通过",
+                "登录、注册、建角、遮挡、静止采样、单步行走、坐标恢复、背包、穿戴、人物属性、聊天、接取任务、重登交付、后续任务、两端互邀组队、移出和离队均通过",
             )
             .unwrap();
             exit.send(AppExit::Success);

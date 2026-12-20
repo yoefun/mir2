@@ -160,6 +160,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     for gender in 0..2 {
         add(Library::Armour(0), gender * 808);
+        for step in 344..360 {
+            add(Library::Weapon(1), gender * 416 + step);
+            add(Library::Armour(0), gender * 808 + step);
+            add(Library::Hair(1), gender * 808 + step);
+        }
         for class in 0..3 {
             for i in 0..16 {
                 add(Library::Select, 20 + 20 * class + 280 * gender + i);

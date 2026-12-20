@@ -102,9 +102,9 @@ fn layers(kind: ObjectKind) -> [Option<(Library, usize)>; 3] {
             ..
         } => {
             result[1] = Some((Library::Hair(u16::from(hair)), 808 * gender as usize));
-            if let Ok(index) = u16::try_from(weapon) {
-                result[2] = Some((Library::Weapon(index), 416 * gender as usize));
-            }
+            // 空手也保留一个隐藏的手持层，采集时临时用 01 号小刀，结束后无需重建角色。
+            let held = u16::try_from(weapon).unwrap_or(1);
+            result[2] = Some((Library::Weapon(held), 416 * gender as usize));
             (Library::Armour(armour.max(0) as u16), 808 * gender as usize)
         }
         Npc(i) => (Library::Npc(i), 0),
@@ -184,6 +184,11 @@ pub(crate) fn sync(
                     ));
                     if layer == 0 {
                         sprite.insert(MainLayer);
+                    }
+                    if play.is_me(id) {
+                        if let Some(overlay) = super::outline::HeroLayer::for_library(library) {
+                            sprite.insert(overlay);
+                        }
                     }
                 }
                 if !name.is_empty() {
@@ -277,9 +282,31 @@ fn ground_step(id: u8, dir: u8, now: u64) -> usize {
     }
 }
 
-fn picture(part: &Part, motion: Motion, now: u64, cache: &PictureCache) -> Picture {
+fn displayed(part: &Part, motion: Motion, now: u64) -> Option<Library> {
+    if let (Library::Weapon(_), ObjectKind::Player { weapon, .. }) = (part.library, part.kind) {
+        if motion.pose == Pose::Harvest && motion.progress(now) < 1. {
+            return Some(Library::Weapon(1));
+        }
+        if weapon < 0 {
+            return None;
+        }
+    }
+    Some(part.library)
+}
+
+fn layer_depth(library: Library, dir: u8) -> f32 {
+    match library {
+        Library::SpellGlow(1) => 0.002,
+        Library::Hair(_) => 0.0005,
+        // PlayerObject.Draw 在上、左下、左、左上四个方向先画普通武器。
+        Library::Weapon(_) if matches!(dir, 0 | 5..=7) => -0.0008,
+        Library::Weapon(_) => 0.001,
+        _ => 0.,
+    }
+}
+
+fn picture(part: &Part, lib: Library, motion: Motion, now: u64, cache: &PictureCache) -> Picture {
     use Pose::*;
-    let lib = part.library;
     if let ObjectKind::Spell(id) = part.kind {
         return Picture(lib, part.base + ground_step(id, motion.dir, now));
     }
@@ -380,6 +407,13 @@ pub(crate) fn animate(
         let Some((_, motion, _, _)) = owner(play, part.id, link.now) else {
             continue;
         };
+        let Some(library) = displayed(part, motion, link.now) else {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+                *texture = Handle::default();
+            }
+            continue;
+        };
         let selected = play.target == Some(part.id);
         let condition = play.condition_of(part.id);
         let tint = match condition.poison & 3 {
@@ -396,7 +430,7 @@ pub(crate) fn animate(
         if drawn.color != tint {
             drawn.color = tint;
         }
-        let key = picture(part, motion, link.now, &cache);
+        let key = picture(part, library, motion, link.now, &cache);
         let sprite = if let Some(hit) = cache.request(key) {
             hit
         } else if cache.ready(key) && key.1 != part.base {
@@ -407,13 +441,7 @@ pub(crate) fn animate(
         } else {
             continue;
         };
-        let z = match part.library {
-            Library::SpellGlow(1) => 0.002,
-            Library::Hair(_) => 0.0005,
-            Library::Weapon(_) if matches!(motion.dir, 0 | 1 | 7) => -0.0008,
-            Library::Weapon(_) => 0.001,
-            _ => 0.,
-        };
+        let z = layer_depth(library, motion.dir);
         if *texture != sprite.texture || transform.translation.z != z {
             *texture = sprite.texture.clone();
             if drawn.custom_size != Some(sprite.size) {
@@ -558,6 +586,57 @@ mod tests {
             [99, 100, 999, 1000].map(|t| ground_step(73, 0, t)),
             [0, 1, 9, 0]
         );
+    }
+    #[test]
+    fn eight_weapon_directions_and_temporary_harvest_knife_keep_gender_and_equipment() {
+        for dir in 0..8 {
+            let z = layer_depth(Library::Weapon(7), dir);
+            if [0, 5, 6, 7].contains(&dir) {
+                assert!(z < layer_depth(Library::Armour(0), dir));
+            } else {
+                assert!(z > layer_depth(Library::Hair(1), dir));
+            }
+        }
+        let cache = PictureCache::new(Default::default());
+        for gender in [0, 1] {
+            for weapon in [-1, 7] {
+                let kind = ObjectKind::Player {
+                    class: 1,
+                    gender,
+                    hair: 2,
+                    armour: 0,
+                    weapon,
+                };
+                let (library, base) = layers(kind)[2].unwrap();
+                let part = Part {
+                    id: 5,
+                    kind,
+                    library,
+                    base,
+                };
+                let held = u16::try_from(weapon).ok().map(Library::Weapon);
+                assert_eq!(displayed(&part, Motion::default(), 0), held);
+                for dir in 0..8 {
+                    let motion = Motion {
+                        dir,
+                        pose: Pose::Harvest,
+                        since: 1000,
+                        duration: crystal_game_model::classic::HARVEST_DELAY_MS,
+                        ..default()
+                    };
+                    for (time, step) in [(1000, 0), (1174, 0), (1175, 1), (1349, 1)] {
+                        let draw = displayed(&part, motion, time).unwrap();
+                        let expected = 416 * gender as usize + 344 + 2 * dir as usize + step;
+                        assert_eq!(
+                            picture(&part, draw, motion, time, &cache),
+                            Picture(Library::Weapon(1), expected)
+                        );
+                    }
+                    assert_eq!(displayed(&part, motion, 1350), held);
+                }
+                assert_eq!(part.kind, kind);
+            }
+        }
     }
     #[test]
     fn original_gender_offsets_and_gold_thresholds() {

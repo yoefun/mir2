@@ -224,3 +224,5 @@ Bevy	十五人完整面板、移出权限、动态坐标与迟到位置包清理
 守卫	双守卫出刀回位、双端同步、单次死亡及重刷	connection::tests::skills::guards::two_guards_return_to_posts_and_share_one_delayed_kill_and_respawn
 守卫	路线坐标、毫秒停留、空列和损坏记录处理	world::monster::routes::patrol_csv_preserves_delays_skips_bad_coordinates_and_tolerates_invalid_waits
 Bevy	主体就绪后显示全身图层与名称并在死亡、复活时切换名称	tests::body_hides_independent_layers_until_ready_and_names_follow_death_and_revival
+渲染	普通武器八向层次和采集小刀的男女帧号、空手及装备恢复	game::actors::tests::eight_weapon_directions_and_temporary_harvest_knife_keep_gender_and_equipment
+渲染	建筑前补绘主角身体和头发并保留变换、透明度与可见性来源	game::outline::tests::local_body_and_hair_stay_visible_through_roofs_without_copying_weapon_or_glow

@@ -558,16 +558,25 @@ fn body_hides_independent_layers_until_ready_and_names_follow_death_and_revival(
     let torso = world
         .query_filtered::<Entity, With<MainLayer>>()
         .single(world);
-    let hair = world
+    let layers: Vec<_> = world
         .query_filtered::<Entity, (With<Part>, Without<MainLayer>)>()
-        .single(world);
+        .iter(world)
+        .collect();
+    assert_eq!(layers.len(), 2);
+    let overlays = world
+        .query::<&crate::game::outline::HeroLayer>()
+        .iter(world)
+        .count();
+    assert_eq!(overlays, 2);
     let label = world
         .query_filtered::<Entity, With<Nameplate>>()
         .single(world);
     let visibility = |app: &App, id: Entity| *app.world().get::<Visibility>(id).unwrap();
     // 测试文件夹没有图库，按独立帧到达的顺序模拟子图层可见性变化。
     assert_eq!(visibility(&app, body), Visibility::Hidden);
-    *app.world_mut().get_mut::<Visibility>(hair).unwrap() = Visibility::Inherited;
+    for layer in layers {
+        *app.world_mut().get_mut::<Visibility>(layer).unwrap() = Visibility::Inherited;
+    }
     app.update();
     assert_eq!(visibility(&app, body), Visibility::Hidden);
     *app.world_mut().get_mut::<Visibility>(torso).unwrap() = Visibility::Inherited;
