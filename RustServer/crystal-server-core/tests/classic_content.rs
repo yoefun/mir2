@@ -115,6 +115,32 @@ fn jev_classic_catalog_has_starter_gear_skills_and_connected_destinations() {
 }
 
 #[test]
+fn classic_starter_dresses_keep_custom_ranges_and_instance_bonuses() {
+    use crystal_server_core::stats::{Stat::*, Stats};
+
+    let mut db = jev();
+    for id in [317, 318] {
+        let dress = db.get_item_info(id).unwrap();
+        let s = Stats::from_entries(&dress.stats.entries);
+        assert_eq!((s.get(MinAC), s.get(MaxAC)), (2, 2));
+    }
+    let dress = db.item_infos.iter_mut().find(|i| i.index == 318).unwrap();
+    for (stat, value) in &mut dress.stats.entries {
+        if *stat == MinAC as u8 {
+            *value = 1;
+        }
+    }
+    db.apply_classic_rules();
+    db.apply_classic_rules();
+    for (id, lower) in [(317, 0), (318, 1)] {
+        let dress = db.get_item_info(id).unwrap();
+        let s = Stats::item(&dress.stats.entries, &[(MaxAC as u8, 1)]);
+        assert_eq!((s.get(MinAC), s.get(MaxAC)), (lower, 3));
+        assert_eq!((s.get(MinMAC), s.get(MaxMAC)), (0, 1));
+    }
+}
+
+#[test]
 fn red_moon_bosses_replace_quest_packs_and_have_one_origin_per_jewel() {
     use crystal_server_core::stats::Stat;
     let mut db = jev();

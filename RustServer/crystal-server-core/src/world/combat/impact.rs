@@ -290,6 +290,7 @@ impl<P: WorldProvider> World<P> {
         }
         let red = poison & PoisonType::Red.as_u16() != 0;
         let (damage, damage_type) = roll_damage(
+            &mut rand::thread_rng(),
             power,
             defense,
             &attacker.stats.total,
@@ -398,13 +399,13 @@ impl<P: WorldProvider> World<P> {
 }
 
 pub(super) fn roll_damage(
+    rng: &mut impl Rng,
     power: i32,
     defense: Defense,
     attacker: &Stats,
     target: &Stats,
     armour_percent: i32,
 ) -> (i32, u8) {
-    let mut rng = rand::thread_rng();
     if matches!(
         defense,
         Defense::Melee | Defense::Agility | Defense::MagicAgility
@@ -428,7 +429,9 @@ pub(super) fn roll_damage(
     let power = power.max(0);
     let reduced = power - (i64::from(power) * i64::from(reduction) / 100) as i32;
     if reduced <= armour {
-        return (0, 1);
+        // 零伤害的 Hit 表示防御吸收。只在敏捷或魔法躲避检定成功时发 Miss。
+        // 仍以实际扣血决定受击、磨损和打断，不为提示额外造伤害。
+        return (0, 0);
     }
     let critical = attacker.get(Stat::CriticalDamage).max(0);
     if critical > 0 && rng.gen_range(0..100) < attacker.get(Stat::CriticalRate).saturating_mul(5) {
@@ -450,14 +453,21 @@ mod tests {
         stats.set(Stat::MaxAC, 8);
         stats.set(Stat::MinMAC, 3);
         stats.set(Stat::MaxMAC, 3);
-        let hit = |d, p| roll_damage(10, d, &Stats::default(), &stats, p);
+        let hit = |d, p| roll_damage(&mut rand::thread_rng(), 10, d, &Stats::default(), &stats, p);
         assert_eq!(hit(Defense::Armour, 100), (2, 0));
         assert_eq!(hit(Defense::Melee, 50), (6, 0));
         assert_eq!(hit(Defense::Agility, 100), (10, 0));
         assert_eq!(hit(Defense::Magic, 100), (7, 0));
         stats.set(Stat::DamageReductionPercent, 50);
         assert_eq!(
-            roll_damage(21, Defense::Armour, &Stats::default(), &stats, 100),
+            roll_damage(
+                &mut rand::thread_rng(),
+                21,
+                Defense::Armour,
+                &Stats::default(),
+                &stats,
+                100
+            ),
             (3, 0)
         );
     }

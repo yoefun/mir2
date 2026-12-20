@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy::{prelude::*, sprite::Anchor};
 use crystal_client_asset::classic::{Frame, Library, Picture, PictureCache};
-use crystal_client_net::play::{Motion, ObjectKind, Play, Pose};
+use crystal_client_net::play::{Effect, Motion, ObjectKind, Play, Pose};
 use std::collections::HashMap;
 
 #[derive(Component, Clone, Copy)]
@@ -511,6 +511,24 @@ pub(crate) fn animate(
     }
 }
 
+fn damage_label(effect: &Effect) -> (String, Color) {
+    let color = if effect.amount < 0 {
+        JADE
+    } else if effect.on_self {
+        RED
+    } else {
+        GOLD
+    };
+    let text = if effect.missed {
+        "闪避".to_string()
+    } else if effect.amount == 0 {
+        "未破防".to_string()
+    } else {
+        format!("{:+}", -i64::from(effect.amount))
+    };
+    (text, color)
+}
+
 pub(crate) fn damage(
     mut commands: Commands,
     mut link: ResMut<Link>,
@@ -531,12 +549,7 @@ pub(crate) fn damage(
         if !front.volumes {
             continue;
         }
-        let color = if effect.amount < 0 { JADE } else { GOLD };
-        let text = if effect.amount == 0 {
-            "闪避".to_string()
-        } else {
-            format!("{:+}", -i64::from(effect.amount))
-        };
+        let (text, color) = damage_label(&effect);
         let at = cell(effect.pos) + Vec2::new(8., 45.);
         commands.spawn((
             Text2dBundle {
@@ -563,6 +576,26 @@ pub(crate) fn damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn damage_text_distinguishes_dodge_absorption_and_player_hp_loss() {
+        let mut effect = Effect {
+            pos: crystal_game_model::Position { x: 0, y: 0 },
+            on_self: true,
+            missed: true,
+            amount: 0,
+            at: 0,
+        };
+        assert_eq!(damage_label(&effect), ("闪避".into(), RED));
+        effect.missed = false;
+        assert_eq!(damage_label(&effect), ("未破防".into(), RED));
+        effect.amount = 2;
+        assert_eq!(damage_label(&effect), ("-2".into(), RED));
+        effect.on_self = false;
+        assert_eq!(damage_label(&effect), ("-2".into(), GOLD));
+        effect.amount = -1;
+        assert_eq!(damage_label(&effect), ("+1".into(), JADE));
+    }
+
     #[test]
     fn ground_effects_use_the_map_libraries_and_original_loop_lengths() {
         assert_eq!(

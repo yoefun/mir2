@@ -7,6 +7,15 @@ pub(super) fn apply(item: &mut ItemInfoData) {
     if !matches!(item.item_type, 1 | 2 | 4..=7) {
         return;
     }
+    // Jev 的男女布衣把防御下限也写成了 2，足以永久挡住攻击 1–2 的稻草人。
+    // 仅修复这对原型的 2–2，保留定制服的其他区间、魔防、耐久和实例追加值。
+    if item.item_type == 2 && matches!(item.name.as_str(), "BaseDress(M)" | "BaseDress(F)") {
+        let stats = &mut item.stats.entries;
+        if stats.contains(&(MinAC as u8, 2)) && stats.contains(&(MaxAC as u8, 2)) {
+            stats.retain(|&(key, _)| key != MinAC as u8);
+        }
+        return;
+    }
     // Shared.RequiredType 中 0 为等级，3/4/5 为攻击、魔法、道术上限。
     let (requirement, amount, weight, durability, stats): (u8, u8, u8, u16, &[(Stat, i32)]) =
         match item.name.as_str() {

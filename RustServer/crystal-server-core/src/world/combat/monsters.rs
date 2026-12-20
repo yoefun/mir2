@@ -229,6 +229,7 @@ impl<P: WorldProvider> World<P> {
             (0, 1)
         } else {
             roll_damage(
+                &mut self.skill_rng,
                 hit.power.saturating_add(atk.get(Stat::AttackBonus).max(0)),
                 hit.defense,
                 atk,

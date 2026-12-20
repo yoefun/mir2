@@ -189,3 +189,92 @@ fn actual_hit_shortens_magic_shield_by_sixty_ms_per_damage() {
     assert!((1..=30).contains(&hit));
     assert_eq!(remaining(&p), duration - 1000 - 60 * hit as u64);
 }
+
+#[test]
+fn starting_clothes_allow_real_scarecrow_hits_for_all_jobs_and_both_genders() {
+    for class in 0..=2 {
+        for gender in 0..=1 {
+            // 保留原怪物的准确、攻击力和攻速。常规战斗测试中的必中怪无法暴露这个问题。
+            let h = Setup::configure(false, |db| {
+                let map = db
+                    .map_infos
+                    .iter_mut()
+                    .find(|m| m.file_name == "0")
+                    .unwrap();
+                map.respawns.push(RespawnInfo {
+                    monster_index: 39,
+                    location_x: 13,
+                    location_y: 13,
+                    count: 1,
+                    spread: 0,
+                    delay: 30,
+                    random_delay: 0,
+                    direction: 0,
+                    route_path: String::new(),
+                    respawn_index: 7,
+                    save_respawn_time: false,
+                    respawn_ticks: 0,
+                });
+            });
+            let mut p = h.client(1);
+            p.register(ACCOUNT);
+            let create = p.client.create(ROLE, class, gender).unwrap();
+            assert_eq!(p.send(create), [Id::NewCharacterSuccess]);
+            p.enter();
+            let dress = 317 + i32::from(gender);
+            let slot = p
+                .client
+                .play
+                .bag
+                .inventory
+                .iter()
+                .position(|s| s.as_ref().is_some_and(|i| i.item_index == dress))
+                .unwrap();
+            once(&p.act(Action::Use(slot)), Id::EquipItem);
+            let check_dress = |p: &Pair| {
+                let s = &p.client.play.attributes.total;
+                assert_eq!((s.get(Stat::MinAC), s.get(Stat::MaxAC)), (0, 2));
+                assert_eq!((s.get(Stat::MinMAC), s.get(Stat::MaxMAC)), (0, 1));
+                let w = h.world.lock().unwrap();
+                assert_eq!(w.player_stat(1, Stat::MinAC), Some(0));
+                assert_eq!(w.player_stat(1, Stat::MaxAC), Some(2));
+            };
+            check_dress(&p);
+            let map = p.server.current_map_index;
+            travel(&h, &mut p, map, 12, 13);
+            let mut seen = [false; 3];
+            // 初始种子固定在 Setup。覆盖闪避、防御抵消、实际扣血三条出包路径。
+            for _ in 0..48 {
+                once(&p.tick(3500), Id::ObjectAttack);
+                let before = p.client.play.user.as_ref().unwrap().hp;
+                let dura = durability(&p, 1);
+                let ids = p.tick(300);
+                once(&ids, Id::DamageIndicator);
+                let hit = p.client.play.effects.pop_front().unwrap();
+                assert!(hit.on_self);
+                assert_eq!(hit.pos, p.client.play.motion.pos);
+                match (hit.missed, hit.amount) {
+                    (true, 0) => seen[0] = true,
+                    (false, 0) => seen[1] = true,
+                    (false, 1..=2) => seen[2] = true,
+                    _ => panic!("稻草人异常伤害 {hit:?}"),
+                }
+                let hp = h.world.lock().unwrap().player_current_hp_mp(1).unwrap().0;
+                assert_eq!(hp, before - hit.amount);
+                assert_eq!(p.client.play.user.as_ref().unwrap().hp, hp);
+                assert_eq!(ids.contains(&Id::Struck), hit.amount > 0);
+                assert_eq!(ids.contains(&Id::DuraChanged), hit.amount > 0);
+                assert_eq!(durability(&p, 1), dura - u16::from(hit.amount > 0));
+                if seen == [true; 3] {
+                    break;
+                }
+            }
+            assert_eq!(seen, [true; 3], "class={class} gender={gender}");
+            let dura = durability(&p, 1);
+            p.logout();
+            p.enter();
+            check_dress(&p);
+            assert_eq!(durability(&p, 1), dura);
+        }
+    }
+}

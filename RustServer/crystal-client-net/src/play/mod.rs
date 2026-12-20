@@ -176,6 +176,8 @@ impl MapState {
 #[derive(Debug, Clone)]
 pub struct Effect {
     pub pos: Position,
+    pub on_self: bool,
+    pub missed: bool,
     pub amount: i32,
     pub at: u64,
 }

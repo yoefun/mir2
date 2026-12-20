@@ -411,7 +411,8 @@ impl Play {
             }
             Id::DamageIndicator => {
                 let m = SDamageIndicator::decode(b)?;
-                let location = if self.is_me(m.object_id) {
+                let on_self = self.is_me(m.object_id);
+                let location = if on_self {
                     self.motion.pos
                 } else if let Some(o) = self.nearby.get(&m.object_id) {
                     o.motion.pos
@@ -423,6 +424,8 @@ impl Play {
                 }
                 self.effects.push_back(Effect {
                     pos: location,
+                    on_self,
+                    missed: m.damage_type == 1,
                     amount: m.damage,
                     at: now,
                 });
