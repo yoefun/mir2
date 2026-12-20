@@ -38,6 +38,7 @@ pub enum Action {
     DropGold(u32),
     Store(usize),
     Take(usize),
+    EquipStored(usize),
     Call(String),
     Buy(usize),
     Sell(usize),
@@ -449,6 +450,23 @@ impl Play {
                 } else {
                     CUseItem { unique_id, grid: 1 }.encode()?
                 }
+            }
+            EquipStored(idx) if self.merchant.service == Service::Storage => {
+                let item = self
+                    .bag
+                    .storage
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| invalid("仓库格为空"))?;
+                CEquipItem {
+                    grid: ItemGrid::Storage as u8,
+                    unique_id: item.unique_id,
+                    to: self
+                        .bag
+                        .wear_slot(item)
+                        .ok_or_else(|| invalid("该物品不能穿戴"))?,
+                }
+                .encode()?
             }
             Unequip(idx) => {
                 let unique_id = self

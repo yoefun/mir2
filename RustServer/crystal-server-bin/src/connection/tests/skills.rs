@@ -11,6 +11,7 @@ fn arena() -> Setup {
 }
 
 mod attacks;
+mod equipment;
 mod harvest;
 mod loot;
 mod mining;

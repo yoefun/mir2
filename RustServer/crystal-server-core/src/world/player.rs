@@ -1,7 +1,6 @@
 use crate::item::{Equipment, Inventory};
 use crystal_shared_proto::item_types::{ItemInfoData, UserItemData};
 use crate::stats::Stat;
-use crate::stats_util::aggregated_item_stats;
 use crate::world::magic::UserMagic;
 use crate::world::buff::PlayerBuff;
 use crate::world::party::PartyId;
@@ -71,6 +70,7 @@ pub struct PlayerState {
     pub hidden: bool,
     pub inventory: Inventory,
     pub equipment: Equipment,
+    pub(crate) looks: super::inventory::equipment::Appearance,
     /// Refine slots for item refinement system (16 slots, matching C# CharacterInfo.Refine)
     pub refine_slots: Vec<Option<UserItemData>>,
     pub refining: Option<crate::account::Refinement>,
@@ -258,6 +258,7 @@ impl<P: WorldProvider> World<P> {
                     hidden: false,
                     inventory,
                     equipment,
+                    looks: Default::default(),
                     refine_slots: vec![None; 16], // 16 refine slots, matching C# CharacterInfo.Refine
                     refining: None,
                     riding_mount: false,
@@ -561,23 +562,15 @@ impl<P: WorldProvider> World<P> {
     }
 
     pub fn recalc_player_equipment_stats(&mut self, session_id: SessionId) {
-        let (job, equip_stats) = if let Some(player) = self.players.get(&session_id) {
-            let mut stats=crate::stats::Stats::default();
-            for item in player.equipment.slots.iter().flatten() {
-                if let Some(info)=self.provider.get_item_info(item.item_index){
-                    if info.durability!=0 && item.current_dura==0 {continue;}
-                    stats.add(&aggregated_item_stats(info,item));
-                }
-            }
-            (player.job, stats)
-        } else {
-            return;
-        };
-
         if let Some(player) = self.players.get_mut(&session_id) {
-            player.stats.set_equip_stats(&equip_stats);
-            player.stats.recalc_if_dirty_for_job(job);
+            player.looks = super::inventory::equipment::calculate(
+                &self.provider, &player.equipment, player.level, player.job, &mut player.stats);
+            (player.hp, player.mp) = super::inventory::equipment::cap(&player.stats, player.hp, player.mp);
         }
+    }
+
+    pub fn player_appearance(&self, sid: SessionId) -> Option<super::inventory::equipment::Appearance> {
+        self.players.get(&sid).map(|p| p.looks)
     }
 
     /// Query players on a given map within a rectangular view range around the
@@ -1014,122 +1007,6 @@ impl<P: WorldProvider> World<P> {
             .get(&session_id)
             .map(|p| p.trade.clone())
             .unwrap_or_else(|| vec![None; 10])
-    }
-
-    pub fn equip_item_for_player(
-        &mut self,
-        session_id: SessionId,
-        grid: u8,
-        unique_id: u64,
-        to: i32,
-    ) -> bool {
-        if grid != 1 {
-            return false;
-        }
-
-        if to < 0 {
-            return false;
-        }
-        let slot = to as usize;
-
-        if !self.can_equip_item_for_player_by_uid(session_id, unique_id, slot) {
-            return false;
-        }
-
-        let player = match self.players.get_mut(&session_id) {
-            Some(p) => p,
-            None => return false,
-        };
-
-        if slot >= player.equipment.len() {
-            return false;
-        }
-
-        let from_index = match player
-            .inventory
-            .slots
-            .iter()
-            .position(|s| s.as_ref().map(|i| i.unique_id) == Some(unique_id))
-        {
-            Some(idx) => idx,
-            None => return false,
-        };
-
-        if player.equipment.slots[slot].as_ref().is_some_and(|i|i.cursed) && !std::mem::take(&mut player.unlock_curse){
-            return false;
-        }
-        let from_item = player.inventory.slots[from_index].take();
-        let to_item = player.equipment.slots[slot].take();
-        player.equipment.slots[slot] = from_item;
-        player.inventory.slots[from_index] = to_item;
-
-        if let Some(equipped) = player.equipment.slots[slot].as_mut() {
-            if let Some(info) = self.provider.get_item_info(equipped.item_index) {
-                if info.need_identify && !equipped.identified {
-                    equipped.identified = true;
-                }
-
-                // BindOnEquip: if the item is not yet soul-bound (<= 0), bind it to this character.
-                if (info.bind & 0x0200i16) != 0 && equipped.soul_bound_id <= 0 {
-                    equipped.soul_bound_id = player.character_index;
-                }
-            }
-        }
-
-        self.recalc_player_equipment_stats(session_id);
-        true
-    }
-
-    pub fn remove_item_for_player(
-        &mut self,
-        session_id: SessionId,
-        grid: u8,
-        unique_id: u64,
-        to: i32,
-    ) -> bool {
-        let player = match self.players.get_mut(&session_id) {
-            Some(p) => p,
-            None => return false,
-        };
-
-        if grid != 1 {
-            return false;
-        }
-
-        if to < 0 {
-            return false;
-        }
-        let to = to as usize;
-        if to >= player.inventory.len() {
-            return false;
-        }
-
-        if player.inventory.slots[to].is_some() {
-            return false;
-        }
-
-        let from_index = match player
-            .equipment
-            .slots
-            .iter()
-            .position(|s| s.as_ref().map(|i| i.unique_id) == Some(unique_id))
-        {
-            Some(idx) => idx,
-            None => return false,
-        };
-
-        if player.equipment.slots[from_index].as_ref().is_some_and(|i|i.cursed) && !std::mem::take(&mut player.unlock_curse){
-            return false;
-        }
-        let from_item = player.equipment.slots[from_index].take();
-        if from_item.is_none() {
-            return false;
-        }
-
-        player.inventory.slots[to] = from_item;
-
-        self.recalc_player_equipment_stats(session_id);
-        true
     }
 
     pub fn remove_slot_item_for_player(
@@ -1920,37 +1797,6 @@ impl<P: WorldProvider> World<P> {
         (false, false)
     }
 
-    fn can_equip_item_for_player_by_uid(
-        &self,
-        session_id: SessionId,
-        unique_id: u64,
-        slot: usize,
-    ) -> bool {
-        let player = match self.players.get(&session_id) {
-            Some(p) => p,
-            None => return false,
-        };
-
-        let item = match player
-            .inventory
-            .slots
-            .iter()
-            .find(|s| s.as_ref().map(|i| i.unique_id) == Some(unique_id))
-        {
-            Some(Some(i)) => i,
-            _ => return false,
-        };
-
-        // SoulBound check: if the item is already bound to a different character,
-        // it cannot be equipped by this player. Treat non-positive IDs as unbound
-        // for compatibility with existing data.
-        if item.soul_bound_id > 0 && item.soul_bound_id != player.character_index {
-            return false;
-        }
-
-        self.can_equip_item_for_player(player, item, slot)
-    }
-
     pub fn can_use_item_for_player(
         &self,
         session_id: SessionId,
@@ -2098,7 +1944,7 @@ impl<P: WorldProvider> World<P> {
         true
     }
 
-    fn can_equip_item_for_player(
+    pub(super) fn can_equip_item_for_player(
         &self,
         player: &PlayerState,
         item: &UserItemData,
@@ -2117,7 +1963,7 @@ impl<P: WorldProvider> World<P> {
             None => return false,
         };
 
-        if !Self::equipment_slot_matches_item(slot, &info) {
+        if !crystal_game_model::inventory::wear_slots(info.item_type).contains(&slot) {
             return false;
         }
 
@@ -2206,25 +2052,26 @@ impl<P: WorldProvider> World<P> {
             _ => {}
         }
 
+        use crystal_game_model::inventory::item_weight;
         let (mut hand_weight, mut wear_weight) = self.current_equipment_weights(player);
 
         if let Some(current) = player.equipment.get(slot) {
             if let Some(curr_info) = self.provider.get_item_info(current.item_index) {
                 if Self::is_hand_item(&curr_info) {
-                    hand_weight -= curr_info.weight as i32;
+                    hand_weight -= item_weight(curr_info.item_type, curr_info.weight, current.count);
                 } else {
-                    wear_weight -= curr_info.weight as i32;
+                    wear_weight -= item_weight(curr_info.item_type, curr_info.weight, current.count);
                 }
             }
         }
 
         if Self::is_hand_item(&info) {
-            hand_weight += info.weight as i32;
+            hand_weight += item_weight(info.item_type, info.weight, item.count);
             if hand_weight > player.stats.total.get(Stat::HandWeight) {
                 return false;
             }
         } else {
-            wear_weight += info.weight as i32;
+            wear_weight += item_weight(info.item_type, info.weight, item.count);
             if wear_weight > player.stats.total.get(Stat::WearWeight) {
                 return false;
             }
@@ -2234,15 +2081,16 @@ impl<P: WorldProvider> World<P> {
     }
 
     fn current_equipment_weights(&self, player: &PlayerState) -> (i32, i32) {
+        use crystal_game_model::inventory::item_weight;
         let mut hand = 0i32;
         let mut wear = 0i32;
         for slot in &player.equipment.slots {
             if let Some(item) = slot {
                 if let Some(info) = self.provider.get_item_info(item.item_index) {
                     if Self::is_hand_item(&info) {
-                        hand += info.weight as i32;
+                        hand += item_weight(info.item_type, info.weight, item.count);
                     } else {
-                        wear += info.weight as i32;
+                        wear += item_weight(info.item_type, info.weight, item.count);
                     }
                 }
             }
@@ -2252,25 +2100,6 @@ impl<P: WorldProvider> World<P> {
 
     fn is_hand_item(info: &ItemInfoData) -> bool {
         info.item_type == 1 || info.item_type == 12
-    }
-
-    fn equipment_slot_matches_item(slot: usize, info: &ItemInfoData) -> bool {
-        match slot {
-            0 => info.item_type == 1,
-            1 => info.item_type == 2,
-            2 => info.item_type == 4,
-            3 => info.item_type == 12,
-            4 => info.item_type == 5,
-            5 => info.item_type == 6,
-            6 => info.item_type == 6 || info.item_type == 8,
-            7 | 8 => info.item_type == 7,
-            9 => info.item_type == 8,
-            10 => info.item_type == 9,
-            11 => info.item_type == 10,
-            12 => info.item_type == 11,
-            13 => info.item_type == 19,
-            _ => false,
-        }
     }
 
     fn build_start_inventory(&self, job: Job, gender: u8) -> Inventory {

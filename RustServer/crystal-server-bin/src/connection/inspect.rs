@@ -198,7 +198,6 @@ impl LoginConnection {
             self.loot_view.reset();
             self.known_npcs.clear();
             self.known_players.clear();
-            self.known_heroes.clear();
             self.update_visibility(out);
         }
 

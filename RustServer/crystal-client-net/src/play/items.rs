@@ -57,40 +57,24 @@ impl Bag {
         display(Kind::Item, index, &info.name)
     }
 
+    pub fn wear_slot(&self, item: &UserItemData) -> Option<i32> {
+        self.slot_for(self.info.get(&item.item_index)?.item_type)
+    }
+
     pub fn slot_for(&self, item_type: u8) -> Option<i32> {
-        let free = |slot| self.equipment.get(slot).is_some_and(Option::is_none);
-        Some(match item_type {
-            1 => 0,
-            2 => 1,
-            4 => 2,
-            12 => 3,
-            5 => 4,
-            6 => {
-                if free(5) {
-                    5
-                } else {
-                    6
-                }
-            }
-            7 => {
-                if free(7) {
-                    7
-                } else {
-                    8
-                }
-            }
-            8 => 9,
-            9 => 10,
-            10 => 11,
-            _ => return None,
-        })
+        crystal_game_model::inventory::default_wear_slot(&self.equipment, item_type)
+            .map(|i| i as i32)
     }
 
     pub fn shape(&self, equipment_slot: usize) -> i16 {
         self.equipment
             .get(equipment_slot)
             .and_then(Option::as_ref)
-            .and_then(|item| self.info.get(&item.item_index))
+            .and_then(|item| {
+                self.info
+                    .get(&item.item_index)
+                    .filter(|info| info.durability == 0 || item.current_dura > 0)
+            })
             .map(|info| info.shape)
             .unwrap_or(-1)
     }
@@ -284,6 +268,7 @@ impl Play {
                     .inventory
                     .iter_mut()
                     .chain(&mut self.bag.equipment)
+                    .chain(&mut self.bag.storage)
                     .find(|slot| slot.as_ref().is_some_and(|old| old.unique_id == uid))
                 {
                     *slot = Some(item);

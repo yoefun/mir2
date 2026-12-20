@@ -3,6 +3,8 @@
 // while keeping the original flat definitions in a private submodule.
 
 mod flat;
+mod appearance;
+pub use appearance::SPlayerUpdate;
 
 pub mod information;
 pub mod location;

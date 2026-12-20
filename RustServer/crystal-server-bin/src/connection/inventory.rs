@@ -13,11 +13,15 @@ enum Request {
     Take(CTakeBackItem),
     Merge(CMergeItem),
     Split(CSplitItem),
+    Equip(CEquipItem),
+    Remove(CRemoveItem),
 }
 
 impl Request {
     fn order(&self) -> Option<Order> {
         Some(match self {
+            Self::Equip(m) => Order::Equip(Grid::from_byte(m.grid)?, m.unique_id, m.to),
+            Self::Remove(m) => Order::Remove(Grid::from_byte(m.grid)?, m.unique_id, m.to),
             Self::Move(m) => Order::Move(Grid::from_byte(m.grid)?, m.from, m.to),
             Self::Store(m) => Order::Store(m.from, m.to),
             Self::Take(m) => Order::Take(m.from, m.to),
@@ -33,6 +37,20 @@ impl Request {
 
     fn response(&self, success: bool) -> std::io::Result<RawPacket> {
         match self {
+            Self::Equip(m) => SEquipItem {
+                grid: m.grid,
+                unique_id: m.unique_id,
+                to: m.to,
+                success,
+            }
+            .encode(),
+            Self::Remove(m) => SRemoveItem {
+                grid: m.grid,
+                unique_id: m.unique_id,
+                to: m.to,
+                success,
+            }
+            .encode(),
             Self::Move(m) => SMoveItem {
                 grid: m.grid,
                 from: m.from,
@@ -139,10 +157,26 @@ impl LoginConnection {
                 None
             }
         };
+        // 鉴定和首次绑定按原协议先刷新实例，再确认穿戴。
+        if let Some(changes) = &receipt {
+            for item in &changes.refreshed {
+                if let Ok(raw) = SRefreshItem::from_user_item(item).and_then(|m| m.encode()) {
+                    out.push(Self::encode_raw(raw));
+                }
+            }
+        }
         if let Ok(raw) = req.response(receipt.is_some()) {
             out.push(Self::encode_raw(raw));
         }
         let Some(receipt) = receipt else { return };
+        if let Some((hp, mp)) = receipt.health {
+            if let Some(stats) = self.current_stats.as_mut() {
+                (stats.hp, stats.mp) = (hp, mp);
+            }
+            if let Ok(raw) = (crystal_shared_proto::user::SHealthChanged { hp, mp }).encode() {
+                out.push(Self::encode_raw(raw));
+            }
+        }
         if let (Request::Split(m), Some(item)) = (&req, receipt.split) {
             if let Ok(raw) = (SSplitItem {
                 grid: m.grid,
@@ -173,6 +207,12 @@ impl LoginConnection {
         }
     }
 
+    pub(crate) fn handle_equip_item(&mut self, msg: CEquipItem, out: &mut Vec<Vec<u8>>) {
+        self.inventory_request(Request::Equip(msg), out)
+    }
+    pub(crate) fn handle_remove_item(&mut self, msg: CRemoveItem, out: &mut Vec<Vec<u8>>) {
+        self.inventory_request(Request::Remove(msg), out)
+    }
     pub(crate) fn handle_move_item(&mut self, msg: CMoveItem, out: &mut Vec<Vec<u8>>) {
         self.inventory_request(Request::Move(msg), out)
     }

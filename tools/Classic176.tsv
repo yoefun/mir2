@@ -153,3 +153,10 @@ PK	和平模式、非法模式与安全区	connection::tests::skills::duel::peac
 掉落	无可用落点时保留道具和金币	connection::tests::skills::loot::unavailable_landing_cell_never_spends_gold_or_removes_an_item
 界面	丢弃金币确认和修改金额后重新确认	tests::dropping_currency_confirms_the_actual_amount_again_after_an_edit
 掉落	死亡掉落与普通物品独立过期	world::map_item::player_death_loot_survives_ordinary_expiry_without_resetting_earlier_deadlines
+装备	存档失败时装备属性及旁观外观同时回滚	connection::tests::skills::equipment::failed_equipment_save_does_not_change_stats_slots_or_visibility
+装备	鉴定绑定及卸装后的生命上限与保存时机	connection::tests::skills::equipment::identification_binding_and_hp_cap_are_saved_before_ack
+装备	进入视野与换装外观只在变化时更新	connection::tests::skills::equipment::observer_sees_initial_armour_then_only_changed_appearance
+装备	仓库穿戴要求有效对话并同时调换两栏	connection::tests::skills::equipment::warehouse_equip_requires_npc_and_swaps_on_both_grids
+装备	拒绝错误槽位性别超重绑定和诅咒替换	connection::tests::skills::equipment::wrong_slot_gender_weight_owner_and_curse_cannot_be_bypassed_by_packets
+装备	两端通用经典格与护身符叠重	inventory::classic_wear_slots_and_stack_weight_follow_item_types
+协议	外观包编号武器负值和特效字段宽度	user::appearance::player_update_preserves_csharp_packet_id_negative_weapon_and_effect_widths

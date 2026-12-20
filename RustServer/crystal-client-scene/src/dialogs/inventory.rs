@@ -275,7 +275,7 @@ pub(super) fn storage(ui: &mut Ui, front: &Front, play: &Play) {
             item.count
         )
     } else {
-        "选择仓库物品取回、移动或拆分".to_owned()
+        "选择仓库物品取回、穿戴、移动或拆分".to_owned()
     };
     ui.text(173., 130., 304., 14., PAPER, hint);
     let total = play.bag.storage.len().min(80).div_ceil(40);
@@ -310,5 +310,16 @@ pub(super) fn storage(ui: &mut Ui, front: &Front, play: &Play) {
             "取回",
             Click::Item(Command::Take(i)),
         );
+        if play.bag.wear_slot(it).is_some() && front.items.source.is_none() {
+            let width = if it.count > 1 { 94. } else { 128. };
+            ui.button(
+                476. - width,
+                526.,
+                width,
+                32.,
+                "穿戴",
+                Click::Play(Action::EquipStored(i)),
+            );
+        }
     }
 }

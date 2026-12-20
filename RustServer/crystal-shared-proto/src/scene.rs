@@ -24,6 +24,7 @@ pub use crate::user::{
     SObjectGold,
     SObjectHero,
     SObjectItem,
+    SPlayerUpdate,
     SObjectGuildNameChanged,
     SObjectColourChanged,
     SObjectLeveled,

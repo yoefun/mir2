@@ -112,6 +112,17 @@ impl Play {
 
     pub(super) fn apply_object(&mut self, id: Id, b: &[u8], now: u64) -> io::Result<bool> {
         match id {
+            Id::PlayerUpdate => {
+                let m = SPlayerUpdate::decode(b)?;
+                if let Some(Actor {
+                    kind: ObjectKind::Player { armour, weapon, .. },
+                    ..
+                }) = self.nearby.get_mut(&m.object_id)
+                {
+                    *armour = m.armour;
+                    *weapon = m.weapon;
+                }
+            }
             Id::ObjectPlayer => {
                 let m = SObjectPlayer::decode(b)?;
                 if classic::playable(m.class, m.gender) {

@@ -5,13 +5,11 @@ use crystal_shared_proto::item::{
     CRemoveSlotItem,
     CEquipSlotItem,
     CCombineItem,
-    SEquipItem,
-    SRemoveItem,
     SRemoveSlotItem,
     SUseItem,
     SCombineItem,
 };
-use crystal_shared_proto::login::{CEquipItem, CRemoveItem, CUseItem, CAwakeningNeedMaterials, CAwakeningLockedItem, CAwakening, CDisassembleItem, CDowngradeAwakening, CResetAddedItem, CRequestIntelligentCreatureUpdates, CUpdateIntelligentCreature, CIntelligentCreaturePickup, CMarriageRequest, CMarriageReply, CChangeMarriage, CDivorceRequest, CDivorceReply, CAddMentor, CMentorReply, CAllowMentor, CCancelMentor, CGuildBuffUpdate, CNPCConfirmInput, CReportIssue, COpendoor, CGetRentedItems, CItemRentalRequest, CItemRentalFee, CItemRentalPeriod, CDepositRentalItem, CRetrieveRentalItem, CCancelItemRental, CItemRentalLockFee, CItemRentalLockItem, CConfirmItemRental, CGuildTerritoryPage, CPurchaseGuildTerritory};
+use crystal_shared_proto::login::{CUseItem, CAwakeningNeedMaterials, CAwakeningLockedItem, CAwakening, CDisassembleItem, CDowngradeAwakening, CResetAddedItem, CRequestIntelligentCreatureUpdates, CUpdateIntelligentCreature, CIntelligentCreaturePickup, CMarriageRequest, CMarriageReply, CChangeMarriage, CDivorceRequest, CDivorceReply, CAddMentor, CMentorReply, CAllowMentor, CCancelMentor, CGuildBuffUpdate, CNPCConfirmInput, CReportIssue, COpendoor, CGetRentedItems, CItemRentalRequest, CItemRentalFee, CItemRentalPeriod, CDepositRentalItem, CRetrieveRentalItem, CCancelItemRental, CItemRentalLockFee, CItemRentalLockItem, CConfirmItemRental, CGuildTerritoryPage, CPurchaseGuildTerritory};
 use crystal_shared_proto::scene::{
     SObjectTeleportIn,
     SObjectTeleportOut,
@@ -91,88 +89,6 @@ impl LoginConnection {
             }
         } else if let Ok(raw) = ack.encode() {
             out.push(Self::encode_raw(raw));
-        }
-    }
-
-    pub(crate) fn handle_equip_item(&mut self, msg: CEquipItem, out: &mut Vec<Vec<u8>>) {
-        if self.stage != Stage::InGame {
-            return;
-        }
-
-        let success = {
-            let mut world = self.world.lock().unwrap();
-            world.equip_item_for_player(self.session_id, msg.grid, msg.unique_id, msg.to)
-        };
-
-        let pkt = SEquipItem {
-            grid: msg.grid,
-            unique_id: msg.unique_id,
-            to: msg.to,
-            success,
-        };
-        if let Ok(raw) = pkt.encode() {
-            out.push(Self::encode_raw(raw));
-        }
-
-        if success {
-            let (inv, eq) = {
-                let world = self.world.lock().unwrap();
-                world
-                    .player_items(self.session_id)
-                    .unwrap_or((
-                        crystal_server_core::item::Inventory::new_default(),
-                        crystal_server_core::item::Equipment::new_default(),
-                    ))
-            };
-
-            let refresh = SUserSlotsRefresh {
-                inventory: inv.slots,
-                equipment: eq.slots,
-            };
-            if let Ok(raw) = refresh.encode() {
-                out.push(Self::encode_raw(raw));
-            }
-        }
-    }
-
-    pub(crate) fn handle_remove_item(&mut self, msg: CRemoveItem, out: &mut Vec<Vec<u8>>) {
-        if self.stage != Stage::InGame {
-            return;
-        }
-
-        let success = {
-            let mut world = self.world.lock().unwrap();
-            world.remove_item_for_player(self.session_id, msg.grid, msg.unique_id, msg.to)
-        };
-
-        let pkt = SRemoveItem {
-            grid: msg.grid,
-            unique_id: msg.unique_id,
-            to: msg.to,
-            success,
-        };
-        if let Ok(raw) = pkt.encode() {
-            out.push(Self::encode_raw(raw));
-        }
-
-        if success {
-            let (inv, eq) = {
-                let world = self.world.lock().unwrap();
-                world
-                    .player_items(self.session_id)
-                    .unwrap_or((
-                        crystal_server_core::item::Inventory::new_default(),
-                        crystal_server_core::item::Equipment::new_default(),
-                    ))
-            };
-
-            let refresh = SUserSlotsRefresh {
-                inventory: inv.slots,
-                equipment: eq.slots,
-            };
-            if let Ok(raw) = refresh.encode() {
-                out.push(Self::encode_raw(raw));
-            }
         }
     }
 

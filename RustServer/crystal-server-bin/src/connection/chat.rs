@@ -195,7 +195,7 @@ impl LoginConnection {
                             if slot.current_dura == 0 && origin.durability > 0 {
                                 continue;
                             }
-                            let info = super::LoginConnection::get_real_item(
+                            let info = crystal_server_core::world::inventory::equipment::real_item(
                                 origin,
                                 level,
                                 job,

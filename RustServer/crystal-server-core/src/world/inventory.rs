@@ -1,5 +1,6 @@
 //! 背包、装备和账号仓库。只在候选快照上调拨，提交后再发布背包和回包。
-use super::{SessionId, World, WorldProvider};
+pub mod equipment;
+use super::{PlayerState, SessionId, World, WorldProvider};
 use crate::{
     account::{AccountStorage, CharacterAssets, CharacterStats, StoreError},
     item::next_item_id,
@@ -16,6 +17,8 @@ use Grid::{Equipment, Inventory, Storage};
 pub enum Order {
     Store(i32, i32),
     Take(i32, i32),
+    Equip(Grid, u64, i32),
+    Remove(Grid, u64, i32),
     Move(Grid, i32, i32),
     Split(Grid, u64, u16),
     Merge(Grid, Grid, u64, u64),
@@ -28,6 +31,8 @@ impl Order {
             Self::Store(..)
                 | Self::Take(..)
                 | Self::Move(Storage, ..)
+                | Self::Equip(Storage, ..)
+                | Self::Remove(Storage, ..)
                 | Self::Split(Storage, ..)
                 | Self::Merge(Storage, ..)
                 | Self::Merge(_, Storage, ..)
@@ -38,6 +43,9 @@ impl Order {
 #[derive(Default)]
 pub struct Receipt {
     pub split: Option<Item>,
+    pub refreshed: Vec<Item>,
+    pub health: Option<(i32, i32)>,
+    unlock: bool,
     pub storage: Option<AccountStorage>,
 }
 
@@ -72,9 +80,17 @@ impl Slots<'_> {
         }
     }
 
-    fn apply(&mut self, db: &impl WorldProvider, order: Order) -> Option<Receipt> {
+    fn apply<P: WorldProvider>(
+        &mut self,
+        world: &World<P>,
+        player: &PlayerState,
+        order: Order,
+    ) -> Option<Receipt> {
+        let db = &world.provider;
         let mut done = Receipt::default();
         match order {
+            Order::Equip(grid, id, to) => self.equip(world, player, grid, id, to, &mut done)?,
+            Order::Remove(grid, id, to) => self.remove(db, player, grid, id, to, &mut done)?,
             Order::Move(grid, from, to) => {
                 if grid == Equipment {
                     return None;
@@ -183,9 +199,32 @@ impl<P: WorldProvider> World<P> {
             worn: &mut assets.equipment.slots,
             store: slots,
         };
-        let Some(mut receipt) = grids.apply(&self.provider, order) else {
+        let Some(mut receipt) = grids.apply(self, p, order) else {
             return Ok(None);
         };
+        let equipped = matches!(
+            order,
+            Order::Equip(..)
+                | Order::Remove(..)
+                | Order::Merge(Equipment, ..)
+                | Order::Merge(_, Equipment, ..)
+        )
+        .then(|| {
+            let mut stats = p.stats.clone();
+            let looks = equipment::calculate(
+                &self.provider,
+                &assets.equipment,
+                p.level,
+                p.job,
+                &mut stats,
+            );
+            let (hp, mp) = equipment::cap(&stats, p.hp, p.mp);
+            if (hp, mp) != (p.hp, p.mp) {
+                (assets.stats.hp, assets.stats.mp) = (hp, mp);
+                receipt.health = Some((hp, mp));
+            }
+            (stats, looks)
+        });
         // 纯背包换位沿用正常的角色存档周期，不在整理时逐格阻塞数据库。
         if !matches!(order, Order::Move(Inventory, ..)) {
             commit(
@@ -200,12 +239,14 @@ impl<P: WorldProvider> World<P> {
             .get_mut(&sid)
             .expect("结算期间持有世界独占访问权");
         p.inventory = assets.inventory;
-        if matches!(
-            order,
-            Order::Merge(Equipment, ..) | Order::Merge(_, Equipment, ..)
-        ) {
+        if let Some((stats, looks)) = equipped {
             p.equipment = assets.equipment;
-            self.recalc_player_equipment_stats(sid);
+            p.stats = stats;
+            p.looks = looks;
+            (p.hp, p.mp) = (assets.stats.hp, assets.stats.mp);
+            if receipt.unlock {
+                p.unlock_curse = false;
+            }
         }
         receipt.storage = storage;
         Ok(Some(receipt))

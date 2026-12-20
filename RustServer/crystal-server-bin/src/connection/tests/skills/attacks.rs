@@ -106,11 +106,20 @@ fn broken_weapon_loses_stats_and_survives_relogin() {
     let dc = || h.world.lock().unwrap().player_stat(1, Stat::MaxDC).unwrap();
     let base = dc();
     equip(&h, &mut p, 0, 221, 1);
+    let mut other = observer(&h);
+    other.tick(0);
+    assert_eq!(p.client.play.bag.shape(0), 0);
     assert!(dc() > base);
     p.send(swing(0));
     assert!(!p.tick(299).contains(&Id::DuraChanged));
     once(&p.tick(1), Id::DuraChanged);
     assert_eq!(durability(&p, 0), 0);
+    assert_eq!(p.client.play.bag.shape(0), -1);
+    once(&other.tick(0), Id::PlayerUpdate);
+    assert!(matches!(
+        other.client.play.nearby[&1].kind,
+        crystal_client_net::play::ObjectKind::Player { weapon: -1, .. }
+    ));
     assert_eq!(dc(), base);
     p.tick(2000);
     p.send(swing(0));

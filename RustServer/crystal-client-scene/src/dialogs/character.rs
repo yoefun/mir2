@@ -51,13 +51,12 @@ pub(super) fn draw(ui: &mut Ui, play: &Play, inspect: bool) {
         },
     );
     for (i, label) in [
-        "武器", "衣服", "头盔", "照明", "项链", "左镯", "右镯", "左戒", "右戒", "护符", "腰带",
-        "靴子",
+        "武器", "衣服", "头盔", "照明", "项链", "左镯", "右镯", "左戒", "右戒", "护符",
     ]
     .into_iter()
     .enumerate()
     {
-        let (x, y) = (571. + 205. * (i % 2) as f32, 201. + 52. * (i / 2) as f32);
+        let (x, y) = (571. + 205. * (i % 2) as f32, 201. + 63. * (i / 2) as f32);
         let item = equipment.get(i).and_then(Option::as_ref);
         if !inspect && item.is_some() {
             ui.button(x, y, 195., 46., "", Click::Play(Action::Unequip(i)));

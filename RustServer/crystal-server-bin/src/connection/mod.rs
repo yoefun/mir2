@@ -145,8 +145,7 @@ pub(crate) struct LoginConnection {
     pub(crate) known_ground: HashSet<u32>,
     pub(crate) loot_view: world::map_item::LootView,
     pub(crate) known_npcs: HashSet<i32>,
-    pub(crate) known_players: HashSet<world::SessionId>,
-    pub(crate) known_heroes: HashSet<world::SessionId>,
+    pub(crate) known_players: HashMap<world::SessionId,world::inventory::equipment::Appearance>,
     /// NPC index (as sent in CCallNPC.object_id) for which the storage page
     /// is currently open, if any. Used to validate StoreItem/TakeBackItem
     /// requests similarly to C# PlayerObject.NPCPage/NPCObjectID.
