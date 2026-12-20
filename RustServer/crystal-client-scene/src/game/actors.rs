@@ -14,6 +14,23 @@ use std::collections::HashMap;
 #[derive(Component, Clone, Copy)]
 pub(crate) struct Body(u32);
 
+/// 仅主体贴图可以让整组部件可见。头发、武器和光效可能先于主体完成异步加载。
+#[derive(Component)]
+pub(crate) struct MainLayer;
+
+pub(crate) fn reveal(
+    ready: Query<(&Parent, &Visibility), (With<MainLayer>, Changed<Visibility>)>,
+    mut bodies: Query<&mut Visibility, (With<Body>, Without<MainLayer>)>,
+) {
+    for (parent, visibility) in &ready {
+        if *visibility != Visibility::Hidden {
+            if let Ok(mut body) = bodies.get_mut(parent.get()) {
+                body.set_if_neq(Visibility::Inherited);
+            }
+        }
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct Part {
     id: u32,
@@ -134,14 +151,22 @@ pub(crate) fn sync(
         let shield = play.condition_of(id).shield;
         let entity = commands
             .spawn((
-                SpatialBundle::default(),
+                SpatialBundle {
+                    visibility: Visibility::Hidden,
+                    ..default()
+                },
                 Body(id),
                 StateScoped(SceneState::Game),
             ))
             .with_children(|parts| {
                 let shield_layer = shield.then_some((Library::SpellGlow(1), 3890));
-                for (library, base) in layers(kind).into_iter().flatten().chain(shield_layer) {
-                    parts.spawn((
+                for (layer, (library, base)) in layers(kind)
+                    .into_iter()
+                    .flatten()
+                    .chain(shield_layer)
+                    .enumerate()
+                {
+                    let mut sprite = parts.spawn((
                         SpriteBundle {
                             sprite: Sprite {
                                 anchor: Anchor::TopLeft,
@@ -157,6 +182,9 @@ pub(crate) fn sync(
                             base,
                         },
                     ));
+                    if layer == 0 {
+                        sprite.insert(MainLayer);
+                    }
                 }
                 if !name.is_empty() {
                     let (color, y) = match kind {
@@ -400,11 +428,11 @@ pub(crate) fn animate(
                     z,
                 )
             };
-            *vis = Visibility::Inherited;
+            vis.set_if_neq(Visibility::Inherited);
         }
     }
     for (plate, mut label, mut vis) in &mut labels {
-        let Some((kind, _, name, _)) = owner(play, plate.0, link.now) else {
+        let Some((kind, motion, name, _)) = owner(play, plate.0, link.now) else {
             continue;
         };
         if matches!(kind, ObjectKind::Player { .. }) {
@@ -419,7 +447,8 @@ pub(crate) fn animate(
                 label.sections[0].style.color = color;
             }
         }
-        let shown = if front.names || play.target == Some(plate.0) {
+        // GameScene.DrawObjects 的常驻名称只覆盖存活对象。
+        let shown = if !motion.pose.is_corpse() && (front.names || play.target == Some(plate.0)) {
             Visibility::Inherited
         } else {
             Visibility::Hidden

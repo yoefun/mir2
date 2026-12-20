@@ -43,7 +43,7 @@ impl Plugin for ScenePlugin {
                     (
                         (terrain::scroll, actors::sync, spells::emit),
                         actors::animate,
-                        spells::animate,
+                        (actors::reveal, spells::animate),
                         terrain::paint,
                         hud::update,
                         actors::damage,

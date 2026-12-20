@@ -17,6 +17,7 @@ pub struct Probe {
     scene_start: usize,
     stationary_frames: usize,
     out_of_cache: usize,
+    hero_visits: u32,
     tiles: Vec<usize>,
 }
 struct Sample {
@@ -64,7 +65,8 @@ impl Probe {
         let report = format!(
             "比奇静止 {} 帧，帧间隔 P50 {:.2} ms，P95 {:.2} ms，P99 {:.2} ms\n\
              三次进图地形上传帧数 {:?}，静止后缓存外贴图 {} 张\n\
-             累计上传 {} 帧，未能解码 {} 帧，异步队列峰值 {}\n",
+             累计上传 {} 帧，未能解码 {} 帧，异步队列峰值 {}\n\
+            主角身体与名称同时可见的进图次数 {}\n",
             times.len(),
             percentile(50),
             percentile(95),
@@ -74,9 +76,11 @@ impl Probe {
             last.uploaded,
             last.missed,
             peak,
+            self.hero_visits,
         );
         std::fs::write(state.out.join("render.txt"), &report).unwrap();
         println!("{report}");
+        assert_eq!(self.hero_visits, self.visits, "有进图期间未显示主角或名称");
         assert!(peak <= 96);
         assert!(self.tiles[0] > 0, "首次进入场景没有地形上传记录");
         assert_eq!(self.out_of_cache, 0, "静态精灵正在显示的图像被提前淘汰");
@@ -89,7 +93,9 @@ pub fn record(
     scene: Res<State<SceneState>>,
     cache: Res<PictureCache>,
     mut probe: ResMut<Probe>,
-    sprites: Query<&Handle<Image>, With<Sprite>>,
+    sprites: Query<(&Handle<Image>, &InheritedVisibility), With<Sprite>>,
+    labels: Query<(&Text, &Parent, &InheritedVisibility), Without<Node>>,
+    children: Query<&Children>,
 ) {
     let in_game = *scene.get() == SceneState::Game;
     if in_game && !probe.in_game {
@@ -104,6 +110,23 @@ pub fn record(
         return;
     }
     let visit = probe.visits;
+    // Last 在 Bevy 传播可见性之后执行。新进图和换装时，名字不能先于主体绘制。
+    for (text, parent, shown) in &labels {
+        if !shown.get() || !text.sections.first().is_some_and(|s| s.value == "玛法旅人") {
+            continue;
+        }
+        let visible = children
+            .get(parent.get())
+            .ok()
+            .and_then(|c| c.first())
+            .and_then(|&e| sprites.get(e).ok())
+            .is_some_and(|(texture, shown)| texture.is_strong() && shown.get());
+        assert!(visible, "主角名称可见时没有对应的身体图层");
+        if probe.hero_visits < visit {
+            assert_eq!(probe.hero_visits + 1, visit, "上次进入地图时未绘制主角");
+            probe.hero_visits = visit;
+        }
+    }
     probe.samples.push(Sample {
         step: scenario.step,
         visit,
@@ -120,6 +143,7 @@ pub fn record(
             let resident: HashSet<_> = cache.resident_images().collect();
             probe.out_of_cache = sprites
                 .iter()
+                .map(|(h, _)| h)
                 .filter(|h| h.is_strong() && !resident.contains(&h.id()))
                 .map(|h| h.id())
                 .collect::<HashSet<_>>()

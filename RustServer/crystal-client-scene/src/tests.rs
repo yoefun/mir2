@@ -539,3 +539,54 @@ fn full_party_panel_and_map_markers_ignore_stale_locations_without_rebuilding_on
         .unwrap();
     assert!(play.social.locations.is_empty());
 }
+
+#[test]
+fn body_hides_independent_layers_until_ready_and_names_follow_death_and_revival() {
+    use crate::game::actors::{MainLayer, Nameplate, Part};
+    use crystal_client_net::play::Pose;
+    let mut app = app();
+    login_role(&mut app);
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.phase = Phase::Playing;
+    link.session.play.user = Some(hero());
+    link.session.play.bag.inventory = vec![None; 46];
+    link.session.play.bag.equipment = vec![None; 14];
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let body = world.query_filtered::<Entity, With<Body>>().single(world);
+    let torso = world
+        .query_filtered::<Entity, With<MainLayer>>()
+        .single(world);
+    let hair = world
+        .query_filtered::<Entity, (With<Part>, Without<MainLayer>)>()
+        .single(world);
+    let label = world
+        .query_filtered::<Entity, With<Nameplate>>()
+        .single(world);
+    let visibility = |app: &App, id: Entity| *app.world().get::<Visibility>(id).unwrap();
+    // 测试文件夹没有图库，按独立帧到达的顺序模拟子图层可见性变化。
+    assert_eq!(visibility(&app, body), Visibility::Hidden);
+    *app.world_mut().get_mut::<Visibility>(hair).unwrap() = Visibility::Inherited;
+    app.update();
+    assert_eq!(visibility(&app, body), Visibility::Hidden);
+    *app.world_mut().get_mut::<Visibility>(torso).unwrap() = Visibility::Inherited;
+    app.update();
+    assert_eq!(visibility(&app, body), Visibility::Inherited);
+    assert_eq!(visibility(&app, label), Visibility::Inherited);
+    for (pose, expected) in [
+        (Pose::Dead, Visibility::Hidden),
+        (Pose::Skeleton, Visibility::Hidden),
+        (Pose::Idle, Visibility::Inherited),
+    ] {
+        app.world_mut()
+            .resource_mut::<Link>()
+            .session
+            .play
+            .motion
+            .pose = pose;
+        app.update();
+        assert_eq!(visibility(&app, label), expected);
+        assert_eq!(visibility(&app, body), Visibility::Inherited);
+    }
+}
