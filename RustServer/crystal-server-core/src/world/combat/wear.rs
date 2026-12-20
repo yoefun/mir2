@@ -102,19 +102,15 @@ impl<P: WorldProvider> World<P> {
             .saturating_sub(i64::from(damage.max(0)) * 60);
         if shield.expire_time_ms <= self.time_ms {
             player.active_buffs.remove(index);
-            player.refresh_buffs();
+            player.refresh_buffs(events);
             events.push(WorldEvent::RemoveBuff {
                 session_id: sid,
                 buff_type: BuffType::MagicShield as u8,
             });
         } else {
-            let mut update = shield.clone();
-            update.expire_time_ms = shield.expire_time_ms.saturating_sub(self.time_ms);
-            let mut buff_bytes = Vec::new();
-            update.encode(&mut buff_bytes, sid);
             events.push(WorldEvent::AddBuff {
                 session_id: sid,
-                buff_bytes,
+                buff_bytes: shield.client_bytes(sid, self.time_ms),
             });
         }
     }

@@ -183,7 +183,8 @@ impl Play {
             self.goal = Some(goal);
             self.route = path;
         }
-        let Some(next) = next_step(from, &mut self.route, self.running) else {
+        let run = self.running && !self.attributes.overloaded();
+        let Some(next) = next_step(from, &mut self.route, run) else {
             self.stop();
             return Ok(None);
         };
@@ -237,6 +238,7 @@ impl Play {
                 CTurn { direction }.encode()
             }
             Step(dir, run) if dir < 8 => {
+                let run = run && !self.attributes.overloaded();
                 if self.expected.is_some() || now < self.next_move {
                     return Ok(None);
                 }
@@ -257,7 +259,12 @@ impl Play {
                 if now < self.next_attack || now < self.next_move {
                     return Ok(None);
                 }
-                let delay = classic::melee_delay_ms(user.level, self.bag.attack_speed()) as u64;
+                let delay = classic::melee_delay_ms(
+                    user.level,
+                    self.attributes
+                        .total
+                        .get(crystal_game_model::stats::Stat::AttackSpeed),
+                ) as u64;
                 self.next_attack = now.saturating_add(delay);
                 self.next_move = now.saturating_add(550);
                 self.motion

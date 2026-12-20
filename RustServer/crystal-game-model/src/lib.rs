@@ -1,6 +1,7 @@
 //! 双端共用的游戏规则。这里不依赖 Bevy、网络协议或数据库。
 
 pub mod classic;
+pub mod stats;
 pub mod terrain;
 pub mod movement;
 pub mod inventory;

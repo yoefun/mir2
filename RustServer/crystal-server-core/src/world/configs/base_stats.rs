@@ -6,63 +6,7 @@ use std::path::Path;
 
 use crate::world::content;
 
-#[derive(Copy, Clone, Debug)]
-enum StatFormula {
-    Health,
-    Mana,
-    Weight,
-    Stat,
-}
-
-#[derive(Copy, Clone, Debug)]
-struct BaseStatConfig {
-    stat: Stat,
-    formula: StatFormula,
-    base: i32,
-    gain: f32,
-    gain_rate: f32,
-    max: i32,
-}
-
-impl BaseStatConfig {
-    fn calculate(&self, job: Job, level: u16) -> i32 {
-        if self.gain == 0.0 {
-            return self.base;
-        }
-
-        let lvl = level as f32;
-        let gain = self.gain;
-        let gain_rate = self.gain_rate;
-        let max_cap = if self.max > 0 {
-            self.max as f32
-        } else {
-            i32::MAX as f32
-        };
-
-        let raw = match self.formula {
-            StatFormula::Health => match job {
-                Job::Warrior => {
-                    self.base as f32 + ((lvl / gain) + gain_rate + (lvl / 20.0)) * lvl
-                }
-                _ => self.base as f32 + ((lvl / gain) + gain_rate) * lvl,
-            },
-            StatFormula::Mana => match job {
-                Job::Wizard => {
-                    self.base as f32 + (((lvl / gain) + 2.0) * 2.2 * lvl) + (lvl * gain_rate)
-                }
-                Job::Taoist => {
-                    (self.base as f32 + (lvl / gain) * 2.2 * lvl) + (lvl * gain_rate)
-                }
-                _ => self.base as f32 + (lvl * gain) + (lvl * gain_rate),
-            },
-            StatFormula::Weight => self.base as f32 + ((lvl / gain) * lvl),
-            StatFormula::Stat => self.base as f32 + (lvl / gain),
-        };
-
-        let clamped = raw.min(max_cap);
-        clamped as i32
-    }
-}
+use crystal_game_model::stats::base::{self, BaseStatConfig, StatFormula};
 
 // Hard-coded default BaseStats for each job. These mirror the defaults
 // in Shared/BaseStats.cs and are used when no BaseStats*.ini files are
@@ -617,17 +561,7 @@ fn configs_for_job(job: Job) -> &'static [BaseStatConfig] {
 }
 
 pub fn calc_base_stats_for_level(job: Job, level: u16) -> Stats {
-    let mut stats = Stats::default();
-    let configs = configs_for_job(job);
-
-    for cfg in configs {
-        let value = cfg.calculate(job, level);
-        if value != 0 {
-            stats.set(cfg.stat, value);
-        }
-    }
-
-    stats
+    base::for_level(configs_for_job(job), job.as_u8(), level)
 }
 
 pub fn base_caps_for_job(job: Job) -> Stats {

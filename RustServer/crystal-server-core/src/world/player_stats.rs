@@ -1,4 +1,4 @@
-use crate::stats::{Stat, Stats};
+use crate::stats::Stats;
 use super::{configs::base_stats, Job};
 
 #[derive(Clone, Debug, Default)]
@@ -155,112 +155,6 @@ impl PlayerStats {
 
     fn recalc_all_for_job(&mut self, job: Job) {
         self.recalc_all();
-        self.apply_caps_and_clamps(job);
-    }
-
-    fn apply_caps_and_clamps(&mut self, job: Job) {
-        // Apply rate-percent modifiers in the same way as C# HumanObject.RefreshStats,
-        // so that derived caps such as HP/MP and Max* correctly reflect any
-        // HPRatePercent/MPRatePercent and related stats supplied by equipment or
-        // buffs.
-        let base_hp = self.total.get(Stat::HP);
-        let hp_rate = self.total.get(Stat::HPRatePercent);
-        if base_hp != 0 && hp_rate != 0 {
-            let delta = (base_hp * hp_rate) / 100;
-            self.total.set(Stat::HP, base_hp.saturating_add(delta));
-        }
-
-        let base_mp = self.total.get(Stat::MP);
-        let mp_rate = self.total.get(Stat::MPRatePercent);
-        if base_mp != 0 && mp_rate != 0 {
-            let delta = (base_mp * mp_rate) / 100;
-            self.total.set(Stat::MP, base_mp.saturating_add(delta));
-        }
-
-        let base_max_ac = self.total.get(Stat::MaxAC);
-        let max_ac_rate = self.total.get(Stat::MaxACRatePercent);
-        if base_max_ac != 0 && max_ac_rate != 0 {
-            let delta = (base_max_ac * max_ac_rate) / 100;
-            self.total
-                .set(Stat::MaxAC, base_max_ac.saturating_add(delta));
-        }
-
-        let base_max_mac = self.total.get(Stat::MaxMAC);
-        let max_mac_rate = self.total.get(Stat::MaxMACRatePercent);
-        if base_max_mac != 0 && max_mac_rate != 0 {
-            let delta = (base_max_mac * max_mac_rate) / 100;
-            self.total
-                .set(Stat::MaxMAC, base_max_mac.saturating_add(delta));
-        }
-
-        let base_max_dc = self.total.get(Stat::MaxDC);
-        let max_dc_rate = self.total.get(Stat::MaxDCRatePercent);
-        if base_max_dc != 0 && max_dc_rate != 0 {
-            let delta = (base_max_dc * max_dc_rate) / 100;
-            self.total
-                .set(Stat::MaxDC, base_max_dc.saturating_add(delta));
-        }
-
-        let base_max_mc = self.total.get(Stat::MaxMC);
-        let max_mc_rate = self.total.get(Stat::MaxMCRatePercent);
-        if base_max_mc != 0 && max_mc_rate != 0 {
-            let delta = (base_max_mc * max_mc_rate) / 100;
-            self.total
-                .set(Stat::MaxMC, base_max_mc.saturating_add(delta));
-        }
-
-        let base_max_sc = self.total.get(Stat::MaxSC);
-        let max_sc_rate = self.total.get(Stat::MaxSCRatePercent);
-        if base_max_sc != 0 && max_sc_rate != 0 {
-            let delta = (base_max_sc * max_sc_rate) / 100;
-            self.total
-                .set(Stat::MaxSC, base_max_sc.saturating_add(delta));
-        }
-
-        let base_as = self.total.get(Stat::AttackSpeed);
-        let as_rate = self.total.get(Stat::AttackSpeedRatePercent);
-        if base_as != 0 && as_rate != 0 {
-            let delta = (base_as * as_rate) / 100;
-            self.total
-                .set(Stat::AttackSpeed, base_as.saturating_add(delta));
-        }
-
-        // Apply caps for certain stats (e.g. resistances, recovery) based on
-        // job-specific configuration.
-        let caps = base_stats::base_caps_for_job(job);
-        for (stat, cap_val) in &caps.values {
-            let current = self.total.get(*stat);
-            if current > *cap_val {
-                self.total.set(*stat, *cap_val);
-            }
-        }
-
-        let hp = self.total.get(Stat::HP).max(0);
-        let mp = self.total.get(Stat::MP).max(0);
-        self.total.set(Stat::HP, hp);
-        self.total.set(Stat::MP, mp);
-
-        let min_ac = self.total.get(Stat::MinAC).max(0);
-        let max_ac = self.total.get(Stat::MaxAC).max(0);
-        let min_mac = self.total.get(Stat::MinMAC).max(0);
-        let max_mac = self.total.get(Stat::MaxMAC).max(0);
-        let min_dc = self.total.get(Stat::MinDC).max(0);
-        let max_dc = self.total.get(Stat::MaxDC).max(0);
-        let min_mc = self.total.get(Stat::MinMC).max(0);
-        let max_mc = self.total.get(Stat::MaxMC).max(0);
-        let min_sc = self.total.get(Stat::MinSC).max(0);
-        let max_sc = self.total.get(Stat::MaxSC).max(0);
-
-        self.total.set(Stat::MinAC, min_ac);
-        self.total.set(Stat::MaxAC, max_ac);
-        self.total.set(Stat::MinMAC, min_mac);
-        self.total.set(Stat::MaxMAC, max_mac);
-        self.total.set(Stat::MaxDC, max_dc);
-        self.total.set(Stat::MaxMC, max_mc);
-        self.total.set(Stat::MaxSC, max_sc);
-
-        self.total.set(Stat::MinDC, min_dc.min(max_dc));
-        self.total.set(Stat::MinMC, min_mc.min(max_mc));
-        self.total.set(Stat::MinSC, min_sc.min(max_sc));
+        self.total.finish(&base_stats::base_caps_for_job(job));
     }
 }

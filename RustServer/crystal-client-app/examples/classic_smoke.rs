@@ -173,6 +173,17 @@ fn drive(
                         error = Some("初始背包没有显示完整的物品图标");
                     }
                 }
+                if name == "equipment" {
+                    for x in [577, 782] {
+                        let visible = (208..240)
+                            .flat_map(|y| (x..x + 32).map(move |u| (u, y)))
+                            .filter(|&(u, y)| rgb.get_pixel(u, y).0.iter().any(|&v| v > 90))
+                            .count();
+                        if visible < 10 {
+                            error = Some("装备栏缺少木剑或布衣图标");
+                        }
+                    }
+                }
                 if let Some(reason) = error {
                     std::fs::write(out.join("failure.txt"), reason).unwrap();
                 }
@@ -211,24 +222,44 @@ fn drive(
         }
         18 if !wait("game") => enter(KeyCode::KeyB),
         19 if state.age >= 24 && has("背包   ") => capture("bag"),
-        20 if !wait("bag") => enter(KeyCode::Escape),
-        21 => enter(KeyCode::Enter),
-        22 => {
+        20 if !wait("bag") && has("背包   4 / 46") => click(895., 152.),
+        21 if has("穿戴") && has("木剑") => click(620., 540.),
+        22 if has("背包   3 / 46") => click(950., 152.),
+        23 if has("穿戴") && has("布衣") => click(620., 540.),
+        24 if has("背包   2 / 46") => enter(KeyCode::Escape),
+        25 if !has("背包   ") => enter(KeyCode::KeyC),
+        26 if state.age >= 24 && has("人物属性") && has("腕力") && has("布衣") && has("木剑") =>
+        {
+            assert!(!has("正在读取属性"));
+            capture("equipment");
+        }
+        27 if !wait("equipment") => enter(KeyCode::Escape),
+        28 if !has("人物装备") => enter(KeyCode::Enter),
+        29 => {
             ime.send(Ime::Commit {
                 window,
                 value: "比奇联调通过".into(),
             });
         }
-        23 => enter(KeyCode::Enter),
-        24 if has("比奇联调通过") && has("按回车聊天") => enter(KeyCode::KeyO),
-        25 if has("返回选角") => click(370., 524.),
-        26 if *scene.get() == SceneState::Select && has("玛法旅人") => {
+        30 => enter(KeyCode::Enter),
+        31 if has("比奇联调通过") && has("按回车聊天") => enter(KeyCode::KeyO),
+        32 if has("返回选角") => click(370., 524.),
+        33 if *scene.get() == SceneState::Select && has("玛法旅人") => click(695., 622.),
+        34 if *scene.get() == SceneState::Game && has("玛法旅人") && state.age >= 25 => {
+            enter(KeyCode::KeyC)
+        }
+        35 if has("人物属性") && has("背包负重") && has("布衣") && has("木剑") => {
+            enter(KeyCode::Escape)
+        }
+        36 if !has("人物装备") => enter(KeyCode::KeyO),
+        37 if has("返回选角") => click(370., 524.),
+        38 if *scene.get() == SceneState::Select && has("玛法旅人") => {
             if let Ok(reason) = std::fs::read_to_string(state.out.join("failure.txt")) {
                 panic!("{reason}");
             }
             std::fs::write(
                 state.out.join("passed.txt"),
-                "登录、注册、建角、地图、背包、聊天、返回选角均通过",
+                "登录、注册、建角、地图、背包、穿戴、人物属性、聊天、返回选角与重登均通过",
             )
             .unwrap();
             exit.send(AppExit::Success);

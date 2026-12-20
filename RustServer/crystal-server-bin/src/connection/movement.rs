@@ -330,8 +330,9 @@ impl LoginConnection {
             location_y: self.current_y,
             direction: self.direction,
         };
-        let pkt = SObjectRun(base);
-        if let Ok(raw) = pkt.encode() {
+        let stepped = self.current_x.abs_diff(old_x).max(self.current_y.abs_diff(old_y)) == 1;
+        let packet = if stepped { SObjectWalk(base).encode() } else { SObjectRun(base).encode() };
+        if let Ok(raw) = packet {
             self.enqueue_for_viewers(
                 self.current_map_index,
                 self.current_x,

@@ -137,13 +137,18 @@ pub struct PlayerState {
 }
 
 impl PlayerState {
-    pub(super) fn refresh_buffs(&mut self) {
+    pub(super) fn refresh_buffs(&mut self, events: &mut Vec<super::WorldEvent>) {
         self.stats.buffs.clear();
         for buff in &self.active_buffs {
             self.stats.buffs.add(&buff.stats);
         }
         self.stats.mark_dirty(super::player_stats::RecalcReason::BuffChanged);
         self.stats.recalc_if_dirty_for_job(self.job);
+        let (hp, mp) = super::inventory::equipment::cap(&self.stats, self.hp, self.mp);
+        if (hp, mp) != (self.hp, self.mp) {
+            (self.hp, self.mp) = (hp, mp);
+            events.push(super::WorldEvent::PlayerVitalsChanged { session_id: self.session_id, hp, mp });
+        }
     }
 }
 

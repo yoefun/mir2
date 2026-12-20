@@ -5,14 +5,7 @@ use crystal_shared_proto::item_types::{ItemInfoData, StatsMap, UserItemData};
 /// using the same mapping as Stat::from_u8. This mirrors how C# reads stat
 /// bytes from ItemInfo/UserItem into its Stats collection.
 pub fn stats_from_map(map: &StatsMap) -> Stats {
-    let mut stats = Stats::default();
-    for (id, value) in &map.entries {
-        let stat = Stat::from_u8(*id);
-        if *value != 0 {
-            stats.set(stat, *value);
-        }
-    }
-    stats
+    Stats::from_entries(&map.entries)
 }
 
 /// Apply awakening (Awake) bonuses for a single equipped item, mirroring the
@@ -93,13 +86,7 @@ fn apply_awake_stats(stats: &mut Stats, info: &ItemInfoData, user: &UserItemData
 /// Socketed items, set bonuses and special flags are still modelled
 /// separately; this helper focuses on the per-item contributions only.
 pub fn aggregated_item_stats(info: &ItemInfoData, user: &UserItemData) -> Stats {
-    let mut stats = Stats::default();
-
-    let base_stats = stats_from_map(&info.stats);
-    stats.add(&base_stats);
-
-    let added = stats_from_map(&user.added_stats);
-    stats.add(&added);
+    let mut stats = Stats::item(&info.stats.entries, &user.added_stats.entries);
 
     // Apply awakening bonuses so that server-side HP/MP and offensive/defensive
     // stats include the same per-item Awake contributions that the C# server

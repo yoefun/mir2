@@ -8,12 +8,25 @@ use crate::{
 use bevy::prelude::*;
 use crystal_client_asset::classic::{Library, Picture, PictureCache};
 use crystal_client_net::play::Action;
+use crystal_game_model::stats::Stat;
 
 #[derive(Component)]
 pub(crate) enum HudImage {
     Belt(usize),
     Map,
     Marker,
+    Meter(Dynamic),
+}
+
+const BAR_WIDTH: f32 = 178.;
+
+fn meter_width(current: i64, limit: i64) -> f32 {
+    if limit <= 0 || current <= 0 {
+        return 0.;
+    }
+    (BAR_WIDTH * (current as f32 / limit as f32).min(1.))
+        .round()
+        .max(1.)
 }
 
 pub(crate) fn draw(ui: &mut Ui) {
@@ -58,16 +71,16 @@ pub(crate) fn draw(ui: &mut Ui) {
     }
     ui.panel(0., 636., 1024., 132.);
     ui.bound(12., 646., 185., 15., GOLD, Dynamic::Info);
-    ui.bound(12., 669., 180., 15., RED, Dynamic::Life);
-    ui.bound(
-        12.,
-        691.,
-        180.,
-        15.,
-        Color::srgb(0.51, 0.79, 1.),
-        Dynamic::Mana,
-    );
-    ui.bound(12., 713., 180., 14., JADE, Dynamic::Exp);
+    for (kind, y, color) in [
+        (Dynamic::Life, 669., Color::srgb(0.44, 0.088, 0.065)),
+        (Dynamic::Mana, 691., Color::srgb(0.07, 0.20, 0.39)),
+        (Dynamic::Exp, 713., Color::srgb(0.10, 0.29, 0.18)),
+    ] {
+        ui.rect(12., y, BAR_WIDTH, 20., INK);
+        let e = ui.rect(12., y, 0., 20., color);
+        ui.commands.entity(e).insert(HudImage::Meter(kind));
+        ui.bound(18., y, 170., 14., PAPER, kind);
+    }
     ui.bound(12., 735., 180., 14., GOLD, Dynamic::Gold);
     ui.rect(198., 646., 1., 112., BRONZE);
     ui.input(209., 726., 347., Field::Chat);
@@ -126,6 +139,22 @@ pub(crate) fn update(
                 .and_then(|data| play.bag.info.get(&data.item_index))
                 .map(|info| Picture(Library::Item, info.image as usize)),
             HudImage::Map => mini.then_some(Picture(Library::MiniMap, play.map.mini_map as usize)),
+            HudImage::Meter(kind) => {
+                let Some(user) = &play.user else { continue };
+                let stats = &play.attributes.total;
+                let (current, limit) = match kind {
+                    Dynamic::Life => (i64::from(user.hp), i64::from(stats.get(Stat::HP))),
+                    Dynamic::Mana => (i64::from(user.mp), i64::from(stats.get(Stat::MP))),
+                    Dynamic::Exp => (user.experience, user.max_experience),
+                    _ => continue,
+                };
+                let width = Val::Px(meter_width(current, limit));
+                if style.width != width {
+                    let mut style = style;
+                    style.width = width;
+                }
+                continue;
+            }
             HudImage::Marker => {
                 marker = Some((vis, style));
                 continue;
@@ -186,4 +215,14 @@ pub(crate) fn update(
             }
         }
     }
+}
+
+#[test]
+fn life_mana_and_experience_bars_are_bounded_and_leave_one_visible_pixel() {
+    assert_eq!(meter_width(0, 1), 0.);
+    assert_eq!(meter_width(-1, 100), 0.);
+    assert_eq!(meter_width(10, 0), 0.);
+    assert_eq!(meter_width(i64::MAX, 1), BAR_WIDTH);
+    assert_eq!(meter_width(1, i64::MAX), 1.);
+    assert_eq!(meter_width(50, 100), BAR_WIDTH / 2.);
 }

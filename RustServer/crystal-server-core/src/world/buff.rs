@@ -35,21 +35,31 @@ impl PlayerBuff {
         }
     }
 
-    pub fn encode(&self, buf: &mut Vec<u8>, owner_id: u32) {
+    /// 客户端接收剩余毫秒数，暂停期间不扣除世界时钟走过的时间。
+    pub fn client_bytes(&self, owner_id: u32, now: i64) -> Vec<u8> {
+        let remaining = if self.infinite {
+            0
+        } else if self.paused {
+            self.pause_remaining_ms.max(0)
+        } else {
+            self.expire_time_ms.saturating_sub(now).max(0)
+        };
+        let mut buf = Vec::with_capacity(24 + 5 * self.stats.values.len() + 4 * self.values.len());
         buf.push(self.buff_type.as_u8());
         buf.push(if self.visible { 1 } else { 0 });
         buf.extend_from_slice(&owner_id.to_le_bytes());
-        buf.extend_from_slice(&self.expire_time_ms.to_le_bytes());
+        buf.extend_from_slice(&remaining.to_le_bytes());
         buf.push(if self.infinite { 1 } else { 0 });
         buf.push(if self.paused { 1 } else { 0 });
 
-        self.stats.encode(buf);
+        crate::stats::encode_stats(&self.stats, &mut buf);
 
         let count = self.values.len() as i32;
         buf.extend_from_slice(&count.to_le_bytes());
         for val in &self.values {
             buf.extend_from_slice(&val.to_le_bytes());
         }
+        buf
     }
 }
 

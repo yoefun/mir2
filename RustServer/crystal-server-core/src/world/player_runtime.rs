@@ -108,7 +108,7 @@ impl<P: WorldProvider> World<P> {
             }
 
             if stats_changed {
-                player.refresh_buffs();
+                player.refresh_buffs(events);
             }
 
             // After processing expirations for this player, recompute whether

@@ -22,6 +22,21 @@ impl PlayerState {
 }
 
 impl<P: WorldProvider> World<P> {
+    fn overloaded(&self, player: &PlayerState) -> bool {
+        let mut remaining = player.stats.total.get(crate::stats::Stat::BagWeight);
+        for item in player.inventory.slots.iter().flatten() {
+            if let Some(&(kind, weight)) = self.item_weights.get(&item.item_index) {
+                remaining = remaining.saturating_sub(crystal_game_model::inventory::item_weight(
+                    kind, weight, item.count,
+                ));
+                if remaining < 0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn check_map_movement(
         &mut self,
         player: &mut PlayerState,
@@ -180,6 +195,12 @@ impl<P: WorldProvider> World<P> {
         let blocked = direction >= 8 || !p.can_move_at(now);
 
         if !blocked {
+            // HumanObject.Run：超重时只走一格，客户端强行发跑步包也遵守同一限制。
+            let distance = if distance == 2 && self.overloaded(p) {
+                1
+            } else {
+                distance
+            };
             let map = self.get_or_load_map(map_index);
             if distance == 2 {
                 self.remove_invisibility_buffs_on_move(session_id, events);

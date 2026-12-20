@@ -1,3 +1,4 @@
+mod attributes;
 use super::*;
 use crystal_client_asset::classic::{Library, Picture};
 use crystal_game_model::classic::{self, CLASS_NAMES};
@@ -77,6 +78,7 @@ pub(super) fn draw(ui: &mut Ui, play: &Play, inspect: bool) {
         }
     }
     if !inspect {
+        attributes::draw(ui, play);
         ui.center(570., 535., 404., 15., MUTED, "点击装备卸至背包");
     }
 }

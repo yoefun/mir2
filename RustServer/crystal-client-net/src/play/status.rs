@@ -29,6 +29,7 @@ impl Condition {
 pub struct Buff {
     pub label: &'static str,
     pub paused: bool,
+    pub(super) stats: crystal_game_model::stats::Stats,
     remaining: Option<u64>,
     at: u64,
 }
@@ -66,7 +67,7 @@ impl Play {
         match id {
             Id::AddBuff => {
                 let data = ClientBuff::decode(b)?;
-                if !self.is_me(data.owner) || !data.visible {
+                if !self.is_me(data.owner) {
                     return Ok(true);
                 }
                 let label = match data.kind {
@@ -76,6 +77,15 @@ impl Play {
                     7 => "神圣战甲术",
                     24 => "魔法盾",
                     114 => "隐身戒指",
+                    105 => "负重提升",
+                    200 => "攻击提升",
+                    201 => "魔法提升",
+                    202 => "道术提升",
+                    203 => "攻速提升",
+                    204 => "生命提升",
+                    205 => "魔力提升",
+                    206 => "防御提升",
+                    207 => "魔御提升",
                     _ => return Ok(true),
                 };
                 if data.kind == 24 {
@@ -86,6 +96,7 @@ impl Play {
                     Buff {
                         label,
                         paused: data.paused,
+                        stats: crystal_game_model::stats::Stats::from_entries(&data.stats.entries),
                         remaining: (!data.infinite).then_some(data.remaining_ms.max(0) as u64),
                         at: now,
                     },
@@ -141,6 +152,7 @@ mod tests {
     fn pausing_twice_never_extends_or_consumes_the_frozen_interval() {
         let mut buff = Buff {
             label: "魔法盾",
+            stats: Default::default(),
             remaining: Some(2_000),
             paused: false,
             at: 1_000,

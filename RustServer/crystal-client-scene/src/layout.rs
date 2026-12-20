@@ -10,6 +10,7 @@ use crystal_client_net::play::{Play, Pose};
 use crystal_game_model::{
     classic::CLASS_NAMES,
     locale::{display, Kind},
+    stats::Stat,
 };
 
 pub const GOLD: Color = Color::srgb(1., 0.83, 0.48);
@@ -559,9 +560,18 @@ fn hud(what: Dynamic, play: &Play, link: &Link, front: &Front) -> String {
             play.motion.pos.y,
             link.session.ping_ms.unwrap_or(0)
         ),
-        Dynamic::Life => format!("生命   {}", p.hp),
-        Dynamic::Mana => format!("魔法   {}", p.mp),
-        Dynamic::Exp => format!("经验  {} / {}", p.experience, p.max_experience),
+        Dynamic::Life => format!("生命   {} / {}", p.hp, play.attributes.total.get(Stat::HP)),
+        Dynamic::Mana => format!("魔力   {} / {}", p.mp, play.attributes.total.get(Stat::MP)),
+        Dynamic::Exp => {
+            if p.max_experience > 0 {
+                format!(
+                    "经验   {:.1}%",
+                    100. * (p.experience as f64 / p.max_experience as f64).clamp(0., 1.)
+                )
+            } else {
+                format!("经验   {}", p.experience)
+            }
+        }
         Dynamic::Gold => format!("金币   {}", p.gold),
         Dynamic::Buffs => play
             .buffs
@@ -574,7 +584,12 @@ fn hud(what: Dynamic, play: &Play, link: &Link, front: &Front) -> String {
             })
             .collect::<Vec<_>>()
             .join("   "),
-        Dynamic::Ailments => play.condition.ailments().collect::<Vec<_>>().join("   "),
+        Dynamic::Ailments => play
+            .condition
+            .ailments()
+            .chain(play.attributes.overloaded().then_some("负重过高，无法跑步"))
+            .collect::<Vec<_>>()
+            .join("   "),
         Dynamic::Target => {
             play.target
                 .and_then(|id| play.nearby.get(&id))

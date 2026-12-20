@@ -611,6 +611,8 @@ pub enum WorldEvent {
 #[derive(Clone, Debug)]
 pub struct World<P: WorldProvider> {
     pub(crate) provider: P,
+    /// 冲跑时按物品编号查询重量，不重复遍历整张物品表。
+    pub(super) item_weights: HashMap<i32, (u8, u8)>,
     pub(crate) config: WorldConfig,
     pub(crate) time_ms: i64,
     pub(crate) players: HashMap<SessionId, PlayerState>,
@@ -681,6 +683,7 @@ impl<P: WorldProvider> World<P> {
                 && provider.get_map_info(c.palace_index).is_some()
         }).cloned().map(super::siege::Sabuk::new);
         let mut world = World {
+            item_weights: provider.item_infos().iter().map(|i| (i.index, (i.item_type, i.weight))).collect(),
             sabuk,
             started_at_ms:chrono::Utc::now().timestamp_millis(),
             refine_config,
@@ -1362,70 +1365,9 @@ impl<P: WorldProvider> World<P> {
 
     pub(super) fn recompute_player_passives_for_session(&mut self, session_id: SessionId) {
         if let Some(player) = self.players.get_mut(&session_id) {
-            player.stats.passives.clear();
-
-            for magic in &player.magics {
-                if let Some(spell_enum) = Spell::from_u8(magic.spell) {
-                    match spell_enum {
-                        Spell::Fencing => {
-                            let bonus = (magic.level as i32).saturating_mul(3);
-                            if bonus != 0 {
-                                let current = player.stats.passives.get(Stat::Accuracy);
-                                player
-                                    .stats
-                                    .passives
-                                    .set(Stat::Accuracy, current.saturating_add(bonus));
-                            }
-                        }
-                        Spell::Slaying => {
-                            let level_idx = magic.level as usize;
-
-                            // Accuracy bonus: +Level, matching C# RefreshSkills.
-                            let acc_bonus = magic.level as i32;
-                            if acc_bonus != 0 {
-                                let current = player.stats.passives.get(Stat::Accuracy);
-                                player
-                                    .stats
-                                    .passives
-                                    .set(Stat::Accuracy, current.saturating_add(acc_bonus));
-                            }
-
-                            // MaxDC bonus: slayingLvPlus[level] with table
-                            // {5, 6, 7, 8} for levels 0..3.
-                            const SLAYING_DC_PLUS: [i32; 4] = [5, 6, 7, 8];
-                            let dc_bonus = SLAYING_DC_PLUS
-                                .get(level_idx)
-                                .copied()
-                                .unwrap_or(*SLAYING_DC_PLUS.last().unwrap());
-                            if dc_bonus != 0 {
-                                let current = player.stats.passives.get(Stat::MaxDC);
-                                player
-                                    .stats
-                                    .passives
-                                    .set(Stat::MaxDC, current.saturating_add(dc_bonus));
-                            }
-                        }
-                        Spell::SpiritSword => {
-                            // Accuracy bonus: spiritSwordLvPlus[level] with
-                            // table {0, 3, 5, 8} for levels 0..3.
-                            const SPIRIT_SWORD_ACC_PLUS: [i32; 4] = [0, 3, 5, 8];
-                            let level_idx = magic.level as usize;
-                            let acc_bonus = SPIRIT_SWORD_ACC_PLUS
-                                .get(level_idx)
-                                .copied()
-                                .unwrap_or(*SPIRIT_SWORD_ACC_PLUS.last().unwrap());
-                            if acc_bonus != 0 {
-                                let current = player.stats.passives.get(Stat::Accuracy);
-                                player
-                                    .stats
-                                    .passives
-                                    .set(Stat::Accuracy, current.saturating_add(acc_bonus));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            player.stats.passives = crate::stats::Stats::passives(
+                player.magics.iter().map(|magic| (magic.spell, magic.level)),
+            );
 
             player.stats.mark_dirty(crate::world::player_stats::RecalcReason::PassiveChanged);
             player.stats.recalc_if_dirty_for_job(player.job);
@@ -3945,54 +3887,18 @@ impl<P: WorldProvider> World<P> {
 
         // Recalculate buff-derived stats after mutating the active buff list.
         if let Some(p) = self.players.get_mut(&session_id) {
-            p.refresh_buffs();
+            p.refresh_buffs(events);
         }
 
-        // Emit an AddBuff world event so the connection layer can send
-        // SAddBuff to the client. Only visible buffs are serialized.
-        //
-        // 注意：C# 服务器在发送 ClientBuff 时，ExpireTime 字段承载的是
-        // “剩余时间”（毫秒），客户端在 GameScene.AddBuff 中会执行
-        //   buff.ExpireTime += CMain.Time
-        // 将其转换为本地的绝对到期时间。为了与这一行为严格对齐，
-        // 这里在编码前将内部使用的绝对过期时间（expire_time_ms）
-        // 转换为相对于当前 world.time_ms 的剩余时间。
-        if let Some(p) = self.players.get(&session_id) {
-            if let Some(buff) = p.active_buffs.iter().find(|b| b.buff_type == buff_type) {
-                if buff.visible {
-                    let mut buff_bytes = Vec::new();
-
-                    // 克隆一份临时 Buff，将 expire_time_ms 替换为剩余毫秒数，
-                    // 以匹配 C# ClientBuff.ExpireTime 语义。
-                    let mut tmp = buff.clone();
-                    if !tmp.infinite {
-                        let remaining = tmp
-                            .expire_time_ms
-                            .saturating_sub(self.time_ms)
-                            .max(0);
-                        tmp.expire_time_ms = remaining;
-                    } else {
-                        tmp.expire_time_ms = 0;
-                    }
-
-                    tmp.encode(&mut buff_bytes, session_id);
-
-                    if matches!(buff_type, BuffType::MagicShield | BuffType::ElementalBarrier) {
-                        tracing::debug!(
-                            "add_player_buff: pushing AddBuff event buff_type={:?} session_id={} visible={} buff_len={} remaining_ms={}",
-                            buff_type,
-                            session_id,
-                            buff.visible,
-                            buff_bytes.len(),
-                            if tmp.infinite { -1 } else { tmp.expire_time_ms },
-                        );
-                    }
-                    events.push(WorldEvent::AddBuff {
-                        session_id,
-                        buff_bytes,
-                    });
-                }
-            }
+        // HumanObject.AddBuff 总会发给本人。Visible 决定其他人能否看见，
+        // 苹果等临时属性也要让本人的面板和攻击间隔立即生效。
+        if let Some(buff) = self.players.get(&session_id)
+            .and_then(|p| p.active_buffs.iter().find(|b| b.buff_type == buff_type))
+        {
+            events.push(WorldEvent::AddBuff {
+                session_id,
+                buff_bytes: buff.client_bytes(session_id, self.time_ms),
+            });
         }
 
         // After mutating the buff list, recompute the player's Hidden state
@@ -4103,7 +4009,7 @@ impl<P: WorldProvider> World<P> {
             }
 
             if stats_changed {
-                player.refresh_buffs();
+                player.refresh_buffs(events);
             }
         }
 
@@ -4161,7 +4067,7 @@ impl<P: WorldProvider> World<P> {
             }
 
             // 移除后重新计算 Buff 叠加属性。
-            player.refresh_buffs();
+            player.refresh_buffs(events);
         }
 
         self.update_player_hidden_from_buffs(session_id, events);
@@ -4197,7 +4103,7 @@ impl<P: WorldProvider> World<P> {
                 player.active_buffs.remove(idx);
             }
 
-            player.refresh_buffs();
+            player.refresh_buffs(&mut Vec::new());
         }
 
         self.update_player_hidden_from_buffs(session_id, &mut Vec::new());

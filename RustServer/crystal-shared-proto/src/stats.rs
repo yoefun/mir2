@@ -1,6 +1,9 @@
 // Stats/name related packets (BaseStatsInfo, HeroBaseStatsInfo, UserName)
 // compatible with the C# Crystal implementation.
 
+mod base;
+pub use base::{BaseStatData, BaseStatsData};
+
 use std::io::{self, Cursor};
 
 use crate::io::{read_string, read_u32_le, write_string, write_u32_le};

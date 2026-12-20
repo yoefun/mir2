@@ -21,28 +21,6 @@ pub struct Bag {
 }
 
 impl Bag {
-    pub(super) fn attack_speed(&self) -> i32 {
-        const ATTACK_SPEED: u8 = 14;
-        self.equipment
-            .iter()
-            .flatten()
-            .filter_map(|item| {
-                let info = self.info.get(&item.item_index)?;
-                if info.durability != 0 && item.current_dura == 0 {
-                    return None;
-                }
-                Some(
-                    info.stats
-                        .entries
-                        .iter()
-                        .chain(&item.added_stats.entries)
-                        .filter(|(key, _)| *key == ATTACK_SPEED)
-                        .fold(0i32, |total, (_, value)| total.saturating_add(*value)),
-                )
-            })
-            .fold(0i32, i32::saturating_add)
-    }
-
     pub fn name(&self, index: i32) -> &str {
         let Some(info) = self.info.get(&index) else {
             return "未知物品";

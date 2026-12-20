@@ -1,5 +1,7 @@
 //! 会话内的权威快照和动作计划。头部坐标为地图格，渲染层自行插值。
 mod actions;
+mod attributes;
+pub use attributes::Attributes;
 mod guild;
 pub use guild::{GuildAction, GuildPrompt};
 mod items;
@@ -160,6 +162,7 @@ pub use crystal_game_model::Cast;
 pub struct Play {
     pub map: MapState,
     pub user: Option<SUserInformation>,
+    pub attributes: Attributes,
     pub motion: Motion,
     pub dead: bool,
     pub condition: Condition,
@@ -276,6 +279,7 @@ impl Play {
                 if !classic::playable(p.class, p.gender) {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "未开放的职业"));
                 }
+                self.attributes = Attributes::default();
                 self.magics.clear();
                 for magic in &p.magics {
                     let m = ClientMagic::decode(&mut magic.as_slice())?;
@@ -287,6 +291,9 @@ impl Play {
                 self.location(pos(p.location_x, p.location_y), p.direction, now, true);
                 self.nearby.remove(&p.object_id);
                 self.user = Some(p);
+            }
+            Id::BaseStatsInfo => {
+                self.attributes = Attributes::read(b, self.user.as_ref().map(|p| p.class))?;
             }
             Id::UserLocation => {
                 let m = SUserLocation::decode(b)?;
@@ -436,6 +443,7 @@ impl Play {
             _ if self.apply_quests(id, b)? => (),
             _ => return Ok(()),
         }
+        self.refresh_attributes(id);
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
