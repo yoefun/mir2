@@ -70,6 +70,18 @@ impl<P: WorldProvider> World<P> {
         });
     }
 
+    pub(super) fn grow_rubble(&mut self, map: i32, x: i32, y: i32) -> Option<GroundEffect> {
+        let rock = self
+            .ground
+            .effects
+            .get_mut(&map)?
+            .get_mut(&(x, y))?
+            .iter_mut()
+            .find(|effect| effect.spell == Spell::Rubble as u8)?;
+        rock.direction = (rock.direction + 1).min(6);
+        Some(*rock)
+    }
+
     pub(crate) fn remove_map_spell(&mut self, map: i32, x: i32, y: i32, spell: u8) {
         let Some(cells) = self.ground.effects.get_mut(&map) else {
             return;

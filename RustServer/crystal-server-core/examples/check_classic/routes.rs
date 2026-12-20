@@ -81,6 +81,97 @@ impl Areas {
     }
 }
 
+fn audit_mining(
+    db: &WorldDatabase,
+    root: &Path,
+    out: Option<&Path>,
+    grids: &BTreeMap<i32, Areas>,
+    seen: &BTreeSet<Room>,
+) -> io::Result<()> {
+    use crystal_game_model::Position;
+    use crystal_server_core::world::configs::{load_mines_config, load_refine_config};
+    let config = load_mines_config(&root.join("Configs/Mines.ini"));
+    let refine = load_refine_config(&root.join("Configs/RefineSystem.ini"));
+    let ore = db
+        .get_item_info_by_name(&refine.ore.ore_name)
+        .filter(|i| i.item_type == 14)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "武器升级所需矿石未启用"))?;
+    let mut sellers = BTreeSet::new();
+    for npc in &db.npc_infos {
+        let g = &grids[&npc.map_index];
+        if !seen.contains(&(npc.map_index, g.at(npc.location_x, npc.location_y))) {
+            continue;
+        }
+        if let Some(book) = db.npc_books.get(&npc.index) {
+            for (name, _) in &book.goods {
+                if let Some(item) = db
+                    .get_item_info_by_name(name)
+                    .filter(|i| i.can_mine && i.durability > 0)
+                {
+                    sellers.insert((npc.index, item.index));
+                }
+            }
+        }
+    }
+    assert!(!sellers.is_empty(), "找不到能出售挖矿工具的可达商人");
+    let mut rows = vec!["地图\t矿区\t站立X\t站立Y\t朝向\t升级材料ID".to_string()];
+    for map in db
+        .map_infos
+        .iter()
+        .filter(|m| m.mine_index > 0 || !m.mine_zones.is_empty())
+    {
+        let g = &grids[&map.index];
+        // 保存每张矿图上至少一组可从出生点到达、朝墙可挖出升级材料的坐标。
+        'site: for x in 0..g.width {
+            for y in 0..g.height {
+                let wall = Position { x, y };
+                if g.at(x, y) != 0 {
+                    continue;
+                }
+                let Some(set) = config.at(map, wall) else {
+                    continue;
+                };
+                if set.max_stones < 2
+                    || set.hit_rate == 0
+                    || set.drop_rate == 0
+                    || !set.drops.iter().any(|d| {
+                        d.item_name.eq_ignore_ascii_case(&ore.name)
+                            && d.min_slot < set.total_slots
+                            && d.min_slot <= d.max_slot
+                    })
+                {
+                    continue;
+                }
+                for direction in 0..8 {
+                    let Some(stand) = wall.step((direction + 4) % 8) else {
+                        continue;
+                    };
+                    let room = g.at(stand.x, stand.y);
+                    if room == 0 || !seen.contains(&(map.index, room)) {
+                        continue;
+                    }
+                    rows.push(format!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        map.file_name, set.name, stand.x, stand.y, direction, ore.index
+                    ));
+                    break 'site;
+                }
+            }
+        }
+    }
+    assert!(rows.len() > 1, "未找到可达的武器升级矿石来源");
+    println!(
+        "可购买挖矿工具的商人 {}，{} 的可达矿图 {}",
+        sellers.len(),
+        ore.name,
+        rows.len() - 1
+    );
+    if let Some(dir) = out {
+        fs::write(dir.join("mining.tsv"), rows.join("\n"))?;
+    }
+    Ok(())
+}
+
 pub fn audit(
     db: &WorldDatabase,
     root: &Path,
@@ -191,6 +282,7 @@ pub fn audit(
             queue.extend(edges.get(&current).into_iter().flatten());
         }
     }
+    audit_mining(db, root, out, &grids, &seen)?;
     let reached = seen.iter().map(|&(id, _)| id).collect::<BTreeSet<_>>();
     let isolated: Vec<_> = db
         .map_infos

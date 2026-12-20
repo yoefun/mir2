@@ -116,6 +116,7 @@ pub struct MonsterInstance {
     /// in the world for a short time so that the client can render their
     /// corpses before they are removed.
     pub dead: bool,
+    pub harvested: bool,
     /// Time (in ms since epoch) when this monster's corpse should be removed
     /// from the world, approximating C# MonsterObject.DeadTime. Until this
     /// time passes, the monster remains in the monsters list but is skipped

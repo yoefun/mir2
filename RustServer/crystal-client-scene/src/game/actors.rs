@@ -98,6 +98,7 @@ fn layers(kind: ObjectKind) -> [Option<(Library, usize)>; 3] {
         Spell(39) => (Library::SpellGlow(1), 1630),
         Spell(73) => (Library::SpellGlow(1), 1390),
         Spell(200) => (Library::Monster(69), 304),
+        Spell(201) => (Library::Effect, 64),
         Spell(_) => return result,
     });
     result
@@ -214,7 +215,8 @@ fn fallback(kind: ObjectKind, pose: Pose) -> Frame {
             Swing => (136, 6, 100),
             Cast => (296, 6, 100),
             Hit => (360, 3, 100),
-            Dead => (384, 4, 100),
+            Harvest => (344, 2, 175),
+            Dead | Skeleton => (384, 4, 100),
         },
         ObjectKind::Npc(_) => (0, 4, 450),
         _ => match pose {
@@ -222,7 +224,8 @@ fn fallback(kind: ObjectKind, pose: Pose) -> Frame {
             Walk | Run => (32, 6, 100),
             Swing | Cast => (80, 6, 100),
             Hit => (128, 2, 100),
-            Dead => (144, 10, 100),
+            Harvest => (0, 4, 500),
+            Dead | Skeleton => (144, 10, 100),
         },
     };
     Frame {
@@ -240,6 +243,7 @@ fn ground_step(id: u8, dir: u8, now: u64) -> usize {
         39 => ((now / 120) % 6) as usize,
         73 => ((now / 100) % 10) as usize,
         200 => usize::from(dir & 7),
+        201 => usize::from(dir.saturating_sub(1).min(4)),
         _ => 0,
     }
 }
@@ -264,7 +268,7 @@ fn picture(part: &Part, motion: Motion, now: u64, cache: &PictureCache) -> Pictu
         return Picture(lib, index);
     }
     let progress = motion.progress(now);
-    let pose = if progress < 1. || motion.pose == Dead {
+    let pose = if progress < 1. || motion.pose.is_corpse() {
         motion.pose
     } else {
         Idle
@@ -276,11 +280,19 @@ fn picture(part: &Part, motion: Motion, now: u64, cache: &PictureCache) -> Pictu
         Swing => 9,
         Hit => 18,
         Cast => 20,
+        Harvest => 19,
         Dead => 21,
+        Skeleton => 23,
     };
     let frame = cache
         .frame(lib, action)
         .filter(|f| f.count > 0)
+        .or_else(|| {
+            (pose == Skeleton)
+                .then(|| cache.frame(lib, 21))
+                .flatten()
+                .filter(|f| f.count > 0)
+        })
         .unwrap_or_else(|| fallback(part.kind, pose));
     let count = frame.count.max(1) as usize;
     let step = if pose == Idle {
@@ -314,8 +326,8 @@ pub(crate) fn animate(
         if let Some((kind, motion, _, _)) = owner(play, body.0) {
             let z = if matches!(
                 kind,
-                ObjectKind::Item(_) | ObjectKind::Gold(_) | ObjectKind::Spell(200)
-            ) || motion.pose == Pose::Dead
+                ObjectKind::Item(_) | ObjectKind::Gold(_) | ObjectKind::Spell(200 | 201)
+            ) || motion.pose.is_corpse()
             {
                 -0.5
             } else {

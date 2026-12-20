@@ -405,6 +405,50 @@ impl SObjectTurn {
 }
 
 #[derive(Clone, Debug)]
+pub struct SObjectHarvest(pub SObjectTurnWalkRun);
+
+impl SObjectHarvest {
+    pub fn encode(&self) -> io::Result<RawPacket> {
+        self.0.encode_with_id(ServerPacketId::ObjectHarvest)
+    }
+
+    pub fn decode(payload: &[u8]) -> io::Result<Self> {
+        SObjectTurnWalkRun::decode_from(payload).map(Self)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SObjectHarvested(pub SObjectTurnWalkRun);
+
+impl SObjectHarvested {
+    pub fn encode(&self) -> io::Result<RawPacket> {
+        self.0.encode_with_id(ServerPacketId::ObjectHarvested)
+    }
+
+    pub fn decode(payload: &[u8]) -> io::Result<Self> {
+        SObjectTurnWalkRun::decode_from(payload).map(Self)
+    }
+}
+
+#[test]
+fn harvest_packets_match_shared_object_location_layout() {
+    let base = SObjectTurnWalkRun {
+        object_id: 0x40000015,
+        location_x: 543,
+        location_y: 7,
+        direction: 6,
+    };
+    let a = SObjectHarvest(base.clone()).encode().unwrap();
+    let b = SObjectHarvested(base).encode().unwrap();
+    assert_eq!((a.id, b.id), (88, 89));
+    assert_eq!(a.payload, [21, 0, 0, 64, 31, 2, 0, 0, 7, 0, 0, 0, 6]);
+    assert_eq!(a.payload, b.payload);
+    assert_eq!(SObjectHarvest::decode(&a.payload).unwrap().0.direction, 6);
+    assert_eq!(SObjectHarvested::decode(&b.payload).unwrap().0.location_x, 543);
+    assert!(SObjectHarvested::decode(&b.payload[..12]).is_err());
+}
+
+#[derive(Clone, Debug)]
 pub struct SObjectWalk(pub SObjectTurnWalkRun);
 
 impl SObjectWalk {

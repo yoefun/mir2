@@ -109,6 +109,7 @@ impl<P: WorldProvider> World<P> {
             special_mode_until_ms: 0,
             special_mode_action_time_ms: 0,
             dead: false,
+            harvested: false,
             dead_until_ms: 0,
             tame_until_ms: 0,
             poisons: Vec::new(),

@@ -167,6 +167,20 @@ impl Setup {
             active: Default::default(),
         }
     }
+    /// 与正式服务端一样，以 Maps 的同级 Configs 目录读取世界配置。
+    fn configure_ini(&mut self, file: &str, data: &str) {
+        let root = self.tmp.path();
+        self.config.map_path = root.join("Maps");
+        fs::create_dir_all(&self.config.map_path).unwrap();
+        fs::create_dir_all(root.join("Configs")).unwrap();
+        for name in ["0.map", "3.map"] {
+            fs::copy(root.join(name), self.config.map_path.join(name)).unwrap();
+        }
+        fs::write(root.join("Configs").join(file), data).unwrap();
+        *self.world.lock().unwrap() =
+            World::new((*self.db).clone(), self.config.clone()).with_skill_seed(176);
+    }
+
     fn client(&self, id: u32) -> Pair {
         let server = LoginConnection::new(
             id,

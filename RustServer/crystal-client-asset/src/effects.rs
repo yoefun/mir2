@@ -38,6 +38,20 @@ pub fn plan(
     mut send: impl FnMut(Animation),
 ) {
     use Location::*;
+    // MapEffect.Mine 对应 Effect.Lib 每方向八帧中的前三帧。
+    if cast.spell == 201 {
+        send(Animation {
+            epoch,
+            cast,
+            location: Tile(cast.from),
+            library: Library::Effect,
+            start: 8 * usize::from(cast.direction & 7),
+            count: 3,
+            at: cast.at,
+            duration: 240,
+        });
+        return;
+    }
     let mut clip = |location, lib, start, count, delay, duration| {
         send(Animation {
             epoch,

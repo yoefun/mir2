@@ -105,3 +105,14 @@ PK	和平模式、非法模式与安全区	connection::tests::skills::duel::peac
 武器升级	沙巴克铁匠跨登录领取及防重复收费	connection::tests::npc::forge::sabuk_upgrade_charges_once_persists_across_logout_and_can_be_collected_once
 武器升级	数据库故障回滚与背包满重试	connection::tests::npc::forge::storage_failure_cannot_consume_weapon_and_full_inventory_cannot_lose_order
 武器升级	即时完成与鉴定失败仅销毁目标武器	connection::tests::npc::forge::zero_delay_and_failed_identification_only_destroy_the_selected_weapon
+采集	鹿五次剥皮后领取及满包保留	connection::tests::skills::harvest::deer_needs_five_cuts_and_full_bag_keeps_exact_remaining_meat
+采集	空掉落只结算一次	connection::tests::skills::harvest::empty_carcass_finishes_once_on_last_cut_without_reward
+采集	动作间隔、归属、尸体状态与重登	connection::tests::skills::harvest::harvest_delays_ownership_rewards_and_observer_skeleton_survive_reentry
+采集	队友接手且不能重复领取	connection::tests::skills::harvest::invited_teammate_can_complete_harvest_without_duplicating_the_owner_reward
+挖矿	命中未出矿仍消耗耐久	connection::tests::skills::mining::mining_empty_slot_does_not_pay_but_hit_still_costs_durability
+挖矿	地形、禁采区、错误工具与损坏拒绝	connection::tests::skills::mining::mining_rejects_walkable_tiles_excluded_zones_wrong_and_broken_tools
+挖矿	背包满不掉地也不重复给矿	connection::tests::skills::mining::packed_bag_never_creates_ground_ore_or_duplicates_after_a_slot_is_freed
+挖矿	黑铁纯度、四百毫秒特效与碎石续期	connection::tests::skills::mining::pickaxe_wall_pays_black_iron_and_announces_impact_at_four_hundred_ms
+挖矿	同一墙格共享矿量与再生冷却	connection::tests::skills::mining::prospectors_share_the_same_wall_and_empty_spots_regenerate_only_after_deadline
+协议	采集及采集完毕的包号和字节顺序	user::scene_object::harvest_packets_match_shared_object_location_layout
+挖矿	空槽、纯度区间与溢出上限	world::mining::tests::ore_ranges_preserve_empty_slots_exclusive_purity_and_saturate_large_bonuses

@@ -66,7 +66,7 @@ impl Play {
         } else {
             return;
         };
-        if motion.pose != Pose::Dead || pose == Pose::Idle {
+        if !motion.pose.is_corpse() || pose == Pose::Idle {
             motion.set(motion.pos, dir.unwrap_or(motion.dir), pose, now);
         }
     }
@@ -98,6 +98,11 @@ impl Play {
         if classic::skill(cast.spell).is_none() || cast.direction > 7 {
             return;
         }
+        self.queue_animation(cast);
+    }
+
+    // 地图效果单独校验后共用有界动画队列，不注册为玩家可用技能。
+    fn queue_animation(&mut self, cast: Cast) {
         if self.casts.len() >= 48 {
             self.casts.pop_front();
         }
@@ -146,6 +151,9 @@ impl Play {
                     m.dead,
                 );
                 if let Some(o) = self.nearby.get_mut(&m.object_id) {
+                    if m.dead && m.skeleton {
+                        o.motion.set(o.motion.pos, m.direction, Pose::Skeleton, now);
+                    }
                     o.condition.poison = m.poison;
                 }
             }
@@ -194,10 +202,26 @@ impl Play {
                     false,
                 );
             }
+            Id::MapEffect => {
+                let m = SMapEffect::decode(b)?;
+                if m.effect == 12 && m.value < 8 {
+                    let from = pos(m.location_x, m.location_y);
+                    self.queue_animation(Cast {
+                        owner: 0,
+                        from,
+                        to: from,
+                        target_id: 0,
+                        direction: m.value,
+                        spell: 201,
+                        level: 0,
+                        at: now,
+                    });
+                }
+            }
             Id::ObjectSpell => {
                 let m = SObjectSpell::decode(b)?;
-                if matches!(m.spell, 39 | 73 | 200) {
-                    // 火墙、困魔咒和掘地僵尸的洞口
+                if matches!(m.spell, 39 | 73 | 200) || (m.spell == 201 && m.direction > 0) {
+                    // 火墙、困魔咒、掘地僵尸洞口和挖矿碎石。初始碎石不可见。
                     self.add(
                         m.object_id,
                         ObjectKind::Spell(m.spell),
@@ -219,6 +243,10 @@ impl Play {
                 if self.merchant.id == Some(oid) {
                     self.merchant = Merchant::default();
                 }
+            }
+            Id::ObjectHarvest => self.move_object(SObjectHarvest::decode(b)?.0, Pose::Harvest, now),
+            Id::ObjectHarvested => {
+                self.move_object(SObjectHarvested::decode(b)?.0, Pose::Skeleton, now)
             }
             Id::ObjectTurn => self.move_object(SObjectTurn::decode(b)?.0, Pose::Idle, now),
             Id::ObjectWalk => self.move_object(SObjectWalk::decode(b)?.0, Pose::Walk, now),

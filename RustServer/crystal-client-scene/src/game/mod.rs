@@ -11,7 +11,7 @@ use crate::{
 };
 use bevy::{prelude::*, window::PrimaryWindow};
 use crystal_client_net::{
-    play::{Action, Motion, ObjectKind, Play, Pose, Target},
+    play::{Action, Motion, ObjectKind, Play, Target},
     session::Phase,
 };
 use crystal_game_model::{movement::DIRECTIONS, Position};
@@ -43,7 +43,7 @@ fn hit_test(play: &Play, point: Position) -> Option<u32> {
     play.nearby
         .iter()
         .filter_map(|(&id, obj)| {
-            if obj.hidden || obj.motion.pose == Pose::Dead || obj.motion.pos.x != point.x {
+            if obj.hidden || obj.motion.pose.is_corpse() || obj.motion.pos.x != point.x {
                 return None;
             }
             let reach = match obj.kind {
@@ -167,7 +167,11 @@ pub(crate) fn input(
     let dir = |p| play.motion.pos.towards(p).unwrap_or(play.motion.dir);
     let action = if keys.just_pressed(Tab) {
         Action::PickUp
-    } else if keys.just_pressed(KeyH) {
+    } else if keys.pressed(KeyH)
+        || (keys.any_pressed([AltLeft, AltRight])
+            && mouse.pressed(MouseButton::Left)
+            && cursor.is_some())
+    {
         Action::Harvest(cursor.map_or(play.motion.dir, dir))
     } else if keys.pressed(Space) {
         let selected = play

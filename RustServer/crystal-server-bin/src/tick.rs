@@ -95,6 +95,60 @@ impl Batch {
         use WorldEvent::*;
         let near = |map, x, y| w.sessions_in_range_for_map(map, x, y, LoginConnection::DATA_RANGE);
         match event {
+            MineStrike {
+                object_id,
+                map_index,
+                x,
+                y,
+                direction,
+                stage,
+            } => {
+                let viewers = near(map_index, x, y);
+                self.many(
+                    &viewers,
+                    crystal_shared_proto::map::SMapEffect {
+                        location_x: x,
+                        location_y: y,
+                        effect: 12,
+                        value: direction,
+                    }
+                    .encode(),
+                );
+                self.many(
+                    &viewers,
+                    SObjectSpell {
+                        object_id,
+                        location_x: x,
+                        location_y: y,
+                        spell: 201,
+                        direction: stage,
+                        param: false,
+                    }
+                    .encode(),
+                );
+            }
+            ObjectHarvest {
+                object_id,
+                map_index,
+                x,
+                y,
+                direction,
+                completed,
+            } => {
+                let mut viewers = near(map_index, x, y);
+                let pos = SObjectTurnWalkRun {
+                    object_id,
+                    location_x: x,
+                    location_y: y,
+                    direction,
+                };
+                if completed {
+                    self.many(&viewers, SObjectHarvested(pos).encode());
+                } else {
+                    viewers.retain(|&id| id != object_id);
+                    self.many(&viewers, SObjectHarvest(pos).encode());
+                }
+            }
             ObjectPushed {
                 object_id,
                 map_index,

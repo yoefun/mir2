@@ -42,7 +42,7 @@ fn parse_ini_map(text: &str) -> HashMap<String, HashMap<String, String>> {
     let mut map: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut current = String::new();
 
-    for raw_line in text.lines() {
+    for raw_line in text.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -194,7 +194,7 @@ fn default_mines() -> MinesConfig {
     MinesConfig { mines }
 }
 
-fn load_mines_config(path: &Path) -> MinesConfig {
+pub fn load_mines_config(path: &Path) -> MinesConfig {
     let text = match content::read_to_string(path) {
         Ok(t) => t,
         Err(_) => return default_mines(),
@@ -239,11 +239,11 @@ fn load_mines_config(path: &Path) -> MinesConfig {
             let drop = MineDropConfig {
                 item_name: read_string(&sections, &section, &item_name_key, ""),
                 min_slot,
-                max_slot: read_u8(&sections, &section, &max_slot_key, 255),
-                min_dura: read_u8(&sections, &section, &min_dura_key, 255),
-                max_dura: read_u8(&sections, &section, &max_dura_key, 255),
-                bonus_chance: read_u8(&sections, &section, &bonus_chance_key, 255),
-                max_bonus_dura: read_u8(&sections, &section, &max_bonus_dura_key, 255),
+                max_slot: read_u8(&sections, &section, &max_slot_key, 0),
+                min_dura: read_u8(&sections, &section, &min_dura_key, 1),
+                max_dura: read_u8(&sections, &section, &max_dura_key, 1),
+                bonus_chance: read_u8(&sections, &section, &bonus_chance_key, 0),
+                max_bonus_dura: read_u8(&sections, &section, &max_bonus_dura_key, 1),
             };
 
             mine.drops.push(drop);

@@ -638,7 +638,8 @@ impl LoginConnection {
                     }
                 }
                 world::WorldEvent::ObjectLocation { .. } => {}
-                world::WorldEvent::Poisoned{..}|world::WorldEvent::ObjectPoisoned{..}
+                world::WorldEvent::MineStrike{..}|world::WorldEvent::ObjectHarvest{..}
+                |world::WorldEvent::Poisoned{..}|world::WorldEvent::ObjectPoisoned{..}
                 |world::WorldEvent::PlayerPushed{..}|world::WorldEvent::ObjectPushed{..}
                 |world::WorldEvent::ObjectStruck{..}|world::WorldEvent::PlayerDied{..}
                 |world::WorldEvent::MonsterHitPlayer{..}|world::WorldEvent::MonsterDied{..}
@@ -1621,7 +1622,11 @@ impl LoginConnection {
             })
         };
 
-        let _ = self.handle_world_events(events, out);
+        let mined = events.iter().any(|e| matches!(e,world::WorldEvent::PlayerGainedItem{..}));
+        self.handle_world_events(events, out);
+        if mined {
+            self.refresh_bag(out);
+        }
 
         // 半月弯刀的消耗由 PlayerVitalsChanged 事件单独发给本人。
         self.update_visibility(out);
@@ -1661,24 +1666,19 @@ impl LoginConnection {
         let _ = self.handle_world_events(events,out);
     }
 
-    pub(crate) fn handle_harvest(&mut self, msg: CHarvest, _out: &mut Vec<Vec<u8>>) {
+    pub(crate) fn handle_harvest(&mut self, msg: CHarvest, out: &mut Vec<Vec<u8>>) {
         if self.stage != Stage::InGame {
             return;
         }
-
-        // TODO: Implement harvest logic
-        // This should:
-        // 1. Check if player can move (not dead, not in action delay)
-        // 2. Set action time delay
-        // 3. Update player direction
-        // 4. Send UserLocation update
-        // 5. Broadcast ObjectHarvest to nearby players
-        // 6. Search for dead monsters in front of player
-        // 7. If found, harvest the monster and send ObjectHarvested
-        // 8. Handle harvest rewards (items, experience, etc.)
-        
-        // For now, send a placeholder response
-        tracing::debug!("Harvest packet received: direction={}", msg.direction);
+        let events = self.world.lock().unwrap().handle_command(world::WorldCommand::Harvest {
+            session_id: self.session_id,
+            direction: msg.direction,
+        });
+        let gained = events.iter().any(|event| matches!(event, world::WorldEvent::PlayerGainedItem { .. }));
+        self.handle_world_events(events, out);
+        if gained {
+            self.refresh_bag(out);
+        }
     }
 
     pub(crate) fn handle_change_trade(&mut self, msg: CChangeTrade, _out: &mut Vec<Vec<u8>>) {

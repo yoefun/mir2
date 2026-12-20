@@ -59,6 +59,8 @@ pub use crate::user::{
     SObjectStruck,
     SObjectRun,
     SObjectTurn,
+    SObjectHarvest,
+    SObjectHarvested,
     SObjectTurnWalkRun,
     SObjectWalk,
     SPushed,

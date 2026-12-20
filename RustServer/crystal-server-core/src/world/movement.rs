@@ -8,6 +8,19 @@ use crystal_game_model::{
 
 use super::{World, WorldEvent};
 
+impl PlayerState {
+    pub(super) fn can_move_at(&self, now: i64) -> bool {
+        !self.dead
+            && !self.in_trap_rock
+            && now >= self.next_action_time_ms
+            && self.current_poison_mask
+                & (PoisonType::Paralysis as u16
+                    | PoisonType::LRParalysis as u16
+                    | PoisonType::Frozen as u16)
+                == 0
+    }
+}
+
 impl<P: WorldProvider> World<P> {
     fn check_map_movement(
         &mut self,
@@ -178,15 +191,7 @@ impl<P: WorldProvider> World<P> {
         let start = Position { x: p.x, y: p.y };
         let mask = p.current_poison_mask;
         let now = self.time_ms;
-        let blocked = direction >= 8
-            || p.dead
-            || now < p.next_action_time_ms
-            || p.in_trap_rock
-            || mask
-                & (PoisonType::Paralysis as u16
-                    | PoisonType::LRParalysis as u16
-                    | PoisonType::Frozen as u16)
-                != 0;
+        let blocked = direction >= 8 || !p.can_move_at(now);
 
         if !blocked {
             let map = self.get_or_load_map(map_index);

@@ -130,7 +130,7 @@ impl Play {
                         return self.action(Action::Call("@MAIN".into()), now);
                     }
                     ObjectKind::Npc(_) => (o.motion.pos, 2),
-                    ObjectKind::Monster(_) if o.motion.pose == Pose::Dead => {
+                    ObjectKind::Monster(_) if o.motion.pose.is_corpse() => {
                         self.stop();
                         return Ok(None);
                     }
@@ -315,7 +315,16 @@ impl Play {
                 CAttack { direction, spell }.encode()
             }
             PickUp => CPickUp.encode(),
-            Harvest(direction) if direction < 8 => CHarvest { direction }.encode()?,
+            Harvest(direction) if direction < 8 => {
+                if self.expected.is_some() || now < self.next_move {
+                    return Ok(None);
+                }
+                self.stop();
+                self.next_move = now.saturating_add(classic::HARVEST_DELAY_MS);
+                self.motion
+                    .set(self.motion.pos, direction, Pose::Harvest, now);
+                CHarvest { direction }.encode()?
+            }
             Revive if self.dead => CTownRevive.encode(),
             Chat(message) => {
                 let message = message.trim();

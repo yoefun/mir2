@@ -5,12 +5,17 @@ use std::{collections::HashMap, fs, path::Path};
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Cue {
     Interface,
+    Mine,
     Step(bool, bool),
     Spell(u8, u8),
 }
 
 pub fn cues(cast: Cast, gender: u8, mut play: impl FnMut(Cue, u64)) {
     let spell = cast.spell;
+    if spell == 201 {
+        play(Cue::Mine, cast.at);
+        return;
+    }
     if classic::skill(spell).is_none() || matches!(spell, 1 | 5 | 62) {
         return;
     }
@@ -83,6 +88,7 @@ pub fn read_sounds(root: &Path) -> SoundFiles {
         }
     };
     load(Cue::Interface, "103.wav");
+    load(Cue::Mine, "91.wav"); // SoundList.lst 的 10091
     for n in 1..=4 {
         load(Cue::Step(n >= 3, n % 2 == 0), &format!("{n}.wav"));
     }

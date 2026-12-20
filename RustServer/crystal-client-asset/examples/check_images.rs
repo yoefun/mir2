@@ -108,6 +108,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         add(Library::Spell(1), i);
     }
+    for i in 64..69 {
+        add(Library::Effect, i);
+    }
+    for d in 0..8 {
+        for i in 0..3 {
+            add(Library::Effect, d * 8 + i);
+        }
+    }
     for i in 304..312 {
         add(Library::Monster(69), i);
     }

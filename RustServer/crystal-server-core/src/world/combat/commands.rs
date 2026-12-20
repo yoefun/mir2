@@ -231,6 +231,8 @@ impl<P: WorldProvider> World<P> {
                     },
                 },
             );
+        } else if spell == 0 {
+            self.mine_wall(session_id, front, events);
         }
         if !matches!(spell, 3 | 4) {
             return;

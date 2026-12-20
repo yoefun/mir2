@@ -12,6 +12,20 @@ impl<P: WorldProvider> World<P> {
         weapon: bool,
         events: &mut Vec<WorldEvent>,
     ) {
+        self.damage_equipment(sid, weapon, None, events);
+    }
+
+    pub(crate) fn wear_pick(&mut self, sid: SessionId, amount: i32, events: &mut Vec<WorldEvent>) {
+        self.damage_equipment(sid, true, Some(amount), events);
+    }
+
+    fn damage_equipment(
+        &mut self,
+        sid: SessionId,
+        weapon: bool,
+        wear: Option<i32>,
+        events: &mut Vec<WorldEvent>,
+    ) {
         let Some(player) = self.players.get_mut(&sid) else {
             return;
         };
@@ -47,7 +61,7 @@ impl<P: WorldProvider> World<P> {
                 .max(0);
             // Random.Next(1) + 1 总是 1，Random.Next(4) + 1 范围为 1..=4。
             let base = if weapon {
-                rand::thread_rng().gen_range(1..=4)
+                wear.unwrap_or_else(|| rand::thread_rng().gen_range(1..=4))
             } else {
                 1
             };

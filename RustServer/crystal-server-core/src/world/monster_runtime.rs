@@ -318,6 +318,7 @@ impl<P: WorldProvider> World<P> {
             );
         }
 
+        self.process_mining(now_ms, &mut events);
         self.process_burrows(now_ms,&mut events);
         self.process_support(now_ms,&mut events);
         self.process_player_poison(now_ms, &mut events);
@@ -465,8 +466,12 @@ impl<P: WorldProvider> World<P> {
         let _ = self.apply_quest_kill_for_player(attacker_session_id, monster_index);
 
         // 普通伤害无需复制掉落表，死亡时才读取本次所需条目。
-        let monster_drops=self.provider.get_monster_info(monster_index)
-            .map(|i|i.drops.clone()).unwrap_or_default();
+        let monster_drops = if self.prepare_harvest(target_monster_id, monster_index, Some(attacker_session_id)) {
+            Vec::new()
+        } else {
+            self.provider.get_monster_info(monster_index)
+                .map(|i| i.drops.clone()).unwrap_or_default()
+        };
         if !monster_drops.is_empty() {
             let (item_offset, gold_offset) = if let Some(p) = self.players.get(&attacker_session_id)
             {
@@ -1339,7 +1344,7 @@ impl<P: WorldProvider> World<P> {
                 let _ =
                     self.apply_quest_kill_for_player(owner_sid, target_monster_index);
 
-                if !monster_drops.is_empty() {
+                if !self.prepare_harvest(target_id, target_monster_index, Some(owner_sid)) && !monster_drops.is_empty() {
                     let item_offset = owner_stats.get(Stat::ItemDropRatePercent);
                     let gold_offset = owner_stats.get(Stat::GoldDropRatePercent);
                     let total=self.roll_loot(owner_sid,&monster_drops,item_offset,gold_offset);
@@ -2134,6 +2139,7 @@ impl<P: WorldProvider> World<P> {
                 special_mode_until_ms: 0,
                 special_mode_action_time_ms: 0,
                 dead: false,
+                harvested: false,
                 dead_until_ms: 0,
                 tame_until_ms: 0,
                 poisons: Vec::new(),
@@ -2171,6 +2177,7 @@ impl<P: WorldProvider> World<P> {
 
         if let Some((id, monster_index)) = target {
             self.mark_monster_dead(map_index, id);
+            self.prepare_harvest(id, monster_index, None);
 
             let exp = self
                 .provider
@@ -2240,23 +2247,14 @@ impl<P: WorldProvider> World<P> {
     /// for a short time but are eventually cleaned up and no longer sent to
     /// clients via visibility updates.
     fn cleanup_dead_monsters(&mut self, now_ms: i64) {
-        let map_indices: Vec<i32> = self.monsters.keys().cloned().collect();
-
-        for map_index in map_indices {
-            if let Some(monsters) = self.monsters.get_mut(&map_index) {
-                let mut to_remove: Vec<usize> = Vec::new();
-
-                for (idx, m) in monsters.iter().enumerate() {
-                    if m.dead && m.dead_until_ms > 0 && now_ms >= m.dead_until_ms {
-                        to_remove.push(idx);
-                    }
+        for monsters in self.monsters.values_mut() {
+            monsters.retain(|monster| {
+                if monster.dead && monster.dead_until_ms > 0 && now_ms >= monster.dead_until_ms {
+                    self.carcasses.remove(&monster.id);
+                    return false;
                 }
-
-                // Remove in reverse order to keep indices stable.
-                for idx in to_remove.into_iter().rev() {
-                    monsters.remove(idx);
-                }
-            }
+                true
+            });
         }
     }
 

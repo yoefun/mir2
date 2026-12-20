@@ -209,7 +209,7 @@ impl LoginConnection {
                     ai: info.ai,
                     light: info.light,
                     dead: monster.dead,
-                    skeleton: false,
+                    skeleton: monster.harvested,
                     poison: monster.current_poison_mask,
                     hidden: false,
                     shock_time: if monster.shock_time_ms > 0 {

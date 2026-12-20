@@ -26,7 +26,15 @@ pub enum Pose {
     Swing,
     Cast,
     Hit,
+    Harvest,
     Dead,
+    Skeleton,
+}
+
+impl Pose {
+    pub fn is_corpse(self) -> bool {
+        matches!(self, Self::Dead | Self::Skeleton)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -50,7 +58,9 @@ impl Motion {
             Pose::Walk | Pose::Run => MOVE_DELAY_MS - 50,
             Pose::Hit => 250,
             Pose::Swing | Pose::Cast => 500,
+            Pose::Harvest => classic::HARVEST_DELAY_MS,
             Pose::Dead => 900,
+            Pose::Skeleton => 0,
             Pose::Idle => 0,
         };
         if !matches!(pose, Pose::Run | Pose::Walk) || self.from.distance(pos) > 2 {
@@ -115,7 +125,7 @@ pub struct Actor {
 impl Actor {
     pub fn blocking(&self) -> bool {
         !self.hidden
-            && self.motion.pose != Pose::Dead
+            && !self.motion.pose.is_corpse()
             && matches!(
                 self.kind,
                 ObjectKind::Player { .. } | ObjectKind::Monster(_) | ObjectKind::Npc(_)
@@ -235,7 +245,7 @@ impl Play {
             && self.motion.progress(now) < 1.
             && matches!(
                 self.motion.pose,
-                Pose::Swing | Pose::Cast | Pose::Hit | Pose::Dead
+                Pose::Swing | Pose::Cast | Pose::Harvest | Pose::Hit | Pose::Dead
             )
         {
             self.motion.dir = dir.min(7);

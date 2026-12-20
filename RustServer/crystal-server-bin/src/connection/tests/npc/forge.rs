@@ -26,19 +26,10 @@ fn smith(minutes: u32) -> Setup {
         db.npc_books
             .insert(npc.index, Arc::new(Book::parse(&npc.file_name, &lines)));
     });
-    let root = h.tmp.path();
-    h.config.map_path = root.join("Maps");
-    fs::create_dir_all(&h.config.map_path).unwrap();
-    fs::create_dir_all(root.join("Configs")).unwrap();
-    for name in ["0.map", "3.map"] {
-        fs::copy(root.join(name), h.config.map_path.join(name)).unwrap();
-    }
-    fs::write(
-        root.join("Configs/RefineSystem.ini"),
-        format!("[Config]\nTime={minutes}\nBaseChance=50\nRefineCost=76\nCritChance=0\n"),
-    )
-    .unwrap();
-    *h.world.lock().unwrap() = World::new((*h.db).clone(), h.config.clone()).with_skill_seed(176);
+    h.configure_ini(
+        "RefineSystem.ini",
+        &format!("[Config]\nTime={minutes}\nBaseChance=50\nRefineCost=76\nCritChance=0\n"),
+    );
     h
 }
 

@@ -154,6 +154,10 @@ pub enum WorldCommand {
         experience: i64,
         magics: Vec<UserMagic>,
     },
+    Harvest {
+        session_id: SessionId,
+        direction: u8,
+    },
     Turn {
         session_id: SessionId,
         direction: u8,
@@ -231,6 +235,22 @@ pub enum WorldCommand {
 
 #[derive(Clone, Debug)]
 pub enum WorldEvent {
+    MineStrike {
+        object_id: u32,
+        map_index: i32,
+        x: i32,
+        y: i32,
+        direction: u8,
+        stage: u8,
+    },
+    ObjectHarvest {
+        object_id: u32,
+        map_index: i32,
+        x: i32,
+        y: i32,
+        direction: u8,
+        completed: bool,
+    },
     ReputationChanged{session_id:SessionId,pk_points:i32,name_colour_argb:i32},
     DurabilityChanged {session_id:SessionId,unique_id:u64,current_dura:u16},
     UserLocation {
@@ -608,6 +628,8 @@ pub struct World<P: WorldProvider> {
     pub(crate) maps: Arc<std::sync::Mutex<HashMap<i32, Arc<map::Map>>>>,
     /// Spawned monsters keyed by map_index.
     pub(crate) monsters: HashMap<i32, Vec<MonsterInstance>>,
+    pub(super) mining: super::mining::Mining,
+    pub(super) carcasses: HashMap<u64, super::harvest::Carcass>,
     pub(crate) next_monster_id: u64,
     /// Items and gold currently present on maps, keyed by map_index.
     pub(crate) map_items: HashMap<i32, Vec<MapItem>>,
@@ -654,12 +676,17 @@ impl<P: WorldProvider> World<P> {
         let respawn_base_spawn_rate_minutes = config.respawn_base_spawn_rate_minutes;
         let drop_rate = config.drop_rate;
         let npc_index=super::npc::NpcIndex::new(provider.npc_infos());
+        let mines = config.map_path.parent().map(|root| root.join("Configs/Mines.ini"))
+            .filter(|path| path.is_file())
+            .map(|path| super::configs::load_mines_config(&path))
+            .unwrap_or_else(|| super::configs::mines_config().clone());
         let refine_config=config.map_path.parent().map(|root|root.join("Configs/RefineSystem.ini"))
             .filter(|p|p.is_file()).map(|p|super::configs::load_refine_config(&p))
             .unwrap_or_else(||super::configs::refine_config().clone());
         let mut world = World {
             started_at_ms:chrono::Utc::now().timestamp_millis(),
             refine_config,
+            mining: super::mining::Mining::new(mines),
             npc_index,
             provider,
             config,
@@ -667,6 +694,7 @@ impl<P: WorldProvider> World<P> {
             players: HashMap::new(),
             maps: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             monsters: HashMap::new(),
+            carcasses: HashMap::new(),
             next_monster_id: 0x4000_0000,
             map_items: HashMap::new(),
             next_map_item_id: 1_000_000_000,
@@ -3355,6 +3383,9 @@ impl<P: WorldProvider> World<P> {
                 // ranking tables on successful StartGame. GMs are filtered
                 // inside update_ranking_for_session.
                 self.update_ranking_for_session(sid);
+            }
+            WorldCommand::Harvest { session_id, direction } => {
+                self.harvest(session_id, direction, &mut events);
             }
             WorldCommand::Turn { session_id, direction } => {
                 self.move_player(session_id, direction, 0, &mut events);

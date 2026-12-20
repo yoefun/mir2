@@ -547,6 +547,8 @@ pub use crate::user::scene_object::{
     SObjectGold,
     SObjectTurnWalkRun,
     SObjectTurn,
+    SObjectHarvest,
+    SObjectHarvested,
     SObjectWalk,
     SObjectRun,
     SPushed,

@@ -3,6 +3,7 @@
 pub const CLASS_NAMES: [&str; 3] = ["战士", "法师", "道士"];
 pub const MAX_CHARACTERS: usize = 4;
 pub const MAX_CHAT_UTF16: usize = 80;
+pub const HARVEST_DELAY_MS: u64 = 350;
 
 /// HumanObject.RefreshAttackSpeed，服务端限频与客户端预测使用同一公式。
 pub fn melee_delay_ms(level: u16, attack_speed: i32) -> i64 {

@@ -421,6 +421,8 @@ server_packets! {
     LevelChanged = 85,
     HeroLevelChanged = 86,
     ObjectLeveled = 87,
+    ObjectHarvest = 88,
+    ObjectHarvested = 89,
     ObjectHide = 92,
     ObjectShow = 93,
     Poisoned = 94,

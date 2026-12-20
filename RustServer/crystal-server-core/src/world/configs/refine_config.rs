@@ -71,7 +71,7 @@ pub fn refine_config() -> &'static RefineConfig {
     &REFINE_CONFIG
 }
 
-pub(crate) fn load_refine_config(path: &Path) -> RefineConfig {
+pub fn load_refine_config(path: &Path) -> RefineConfig {
     let mut cfg = RefineConfig::default();
 
     let text = match content::read_to_string(path) {
@@ -81,7 +81,7 @@ pub(crate) fn load_refine_config(path: &Path) -> RefineConfig {
 
     let mut current_section: Option<String> = None;
 
-    for raw_line in text.lines() {
+    for raw_line in text.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
