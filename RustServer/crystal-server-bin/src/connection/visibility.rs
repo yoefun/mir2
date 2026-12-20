@@ -6,7 +6,7 @@ use crystal_server_core::world::WorldProvider;
 use crystal_shared_proto::scene::{
     SObjectHealth, SObjectMonster, SObjectNpc, SObjectRemove, SObjectSpell, SSpellToggle,
 };
-use crystal_shared_proto::user::{SObjectPlayer, SPlayerUpdate};
+use crystal_shared_proto::user::{SObjectHide, SObjectPlayer, SPlayerUpdate};
 
 use super::LoginConnection;
 
@@ -50,14 +50,18 @@ impl LoginConnection {
         }
         let range = Self::DATA_RANGE;
         let map_index = self.current_map_index;
-        let (now_ms, visible_monster_ids, added, npcs, effects, loot) = {
+        let (now_ms, visible_monster_ids, added, removed, npcs, effects, loot) = {
             let world = self.world.lock().unwrap();
             let (visible, added) =
                 world.monster_view_changes(self.session_id, range as u32, &self.known_monsters);
+            let removed = self.known_monsters.difference(&visible)
+                .map(|&id| (id as u32, world.monster_buried(map_index, id)))
+                .collect::<Vec<_>>();
             (
                 world.current_time_ms(),
                 visible,
                 added,
+                removed,
                 world.npc_indices_in_view(self.session_id, range as u32),
                 world.ground_in_view(self.session_id, range as u32),
                 self.loot_view
@@ -172,11 +176,14 @@ impl LoginConnection {
             }
         }
 
-        for &id in self.known_monsters.difference(&visible_monster_ids) {
-            let pkt = SObjectRemove {
-                object_id: id as u32,
+        for (object_id, hides) in removed {
+            // 钻地动作在客户端自行移除对象，不能预先发送 ObjectRemove。
+            let packet = if hides {
+                SObjectHide { object_id }.encode()
+            } else {
+                SObjectRemove { object_id }.encode()
             };
-            if let Ok(raw) = pkt.encode() {
+            if let Ok(raw) = packet {
                 out.push(Self::encode_raw(raw));
             }
         }

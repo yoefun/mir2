@@ -324,6 +324,7 @@ impl<P: WorldProvider> World<P> {
         self.process_support(now_ms,&mut events);
         self.process_player_poison(now_ms, &mut events);
         self.process_fire_walls(now_ms,&mut events);
+        self.process_monster_hits(now_ms, &mut events);
         self.process_monster_ai(now_ms, &mut events);
         self.process_guard_ai(now_ms, &mut events);
 
@@ -543,14 +544,14 @@ impl<P: WorldProvider> World<P> {
     }
 
     fn process_monster_ai(&mut self, now_ms: i64, events: &mut Vec<WorldEvent>) {
-        let player_positions: Vec<(u32, i32, i32, i32, u8)> = self
-            .players
-            .iter()
-            .filter(|(_, p)| !p.dead && p.hp > 0 && !p.hidden)
-            .map(|(&sid, p)| (sid, p.map_index, p.x, p.y, p.direction))
-            .collect();
+        // 同一帧按地图划分存活且可见的目标，避免每只怪遍历跨地图会话。
+        let mut by_map = std::collections::HashMap::<i32, Vec<(u32, i32, i32)>>::new();
+        for (&sid, p) in &self.players {
+            if !p.dead && p.hp > 0 && !p.hidden {
+                by_map.entry(p.map_index).or_default().push((sid, p.x, p.y));
+            }
+        }
 
-        let mut pending_attacks: Vec<(u64, i32, u32, i32)> = Vec::new();
         let mut pending_pet_attacks: Vec<(u64, i32, u64, i32, u32, i32)> = Vec::new();
 
         let mut rng = thread_rng();
@@ -563,6 +564,8 @@ impl<P: WorldProvider> World<P> {
 
         for (map_index, monsters) in monsters_map.iter_mut() {
             let map_index = *map_index;
+            let player_positions = by_map.get(&map_index).map(Vec::as_slice).unwrap_or_default();
+            let mut retreating = Vec::new();
 
             // Load the map for this index so that movement checks can respect
             // walkability and bounds, mirroring the player movement logic.
@@ -580,7 +583,7 @@ impl<P: WorldProvider> World<P> {
                 .map(|m| (m.id, m.monster_index, m.x, m.y))
                 .collect() } else { Vec::new() };
 
-            for monster in monsters.iter_mut() {
+            for (index, monster) in monsters.iter_mut().enumerate() {
                 if monster.hp <= 0 {
                     monster.ai_state = MonsterAiState::Idle;
                     monster.target_session_id = None;
@@ -645,7 +648,19 @@ impl<P: WorldProvider> World<P> {
                     continue;
                 }
 
-                if matches!(ai, 6 | 57 | 58 | 102 | 103 | 104 | 105 | 113) {
+                if matches!(ai, 5 | 14) && now_ms >= monster.special_mode_action_time_ms {
+                    // 食人花始终看三格。触龙神出土后扩大到七格。
+                    monster.special_mode_action_time_ms = now_ms.saturating_add(2000);
+                    let range = if ai == 5 { 3 } else { 7 };
+                    if !player_positions.iter().any(|&(_, x, y)| {
+                        x.abs_diff(monster.x) <= range && y.abs_diff(monster.y) <= range
+                    }) {
+                        retreating.push(index);
+                        continue;
+                    }
+                }
+                let view_range = if ai == 14 { 7 } else { view_range };
+                if matches!(ai, 3 | 6 | 56..=58 | 102 | 103 | 104 | 105 | 113) {
                     monster.ai_state = MonsterAiState::Idle;
                     monster.target_session_id = None;
                     continue;
@@ -668,32 +683,14 @@ impl<P: WorldProvider> World<P> {
                 // players are around.
                 // -----------------------------
                 const ALONE_DELAY_MS: i64 = 3_000; // C# AloneDelay
-                const ALONE_RANGE: i32 = 32; // Globals.DataRange (16) * 2
+                const ALONE_RANGE: u32 = 32; // Globals.DataRange (16) * 2
 
                 if now_ms >= monster.alone_time_ms {
                     monster.alone_time_ms = now_ms.saturating_add(ALONE_DELAY_MS);
 
-                    let mut has_player_on_map = false;
-                    let mut near_player = false;
-                    for (_sid, p_map, px, py, _dir) in player_positions.iter().copied() {
-                        if p_map != map_index {
-                            continue;
-                        }
-
-                        has_player_on_map = true;
-                        let dx = px - monster.x;
-                        let dy = py - monster.y;
-                        if dx.abs() <= ALONE_RANGE && dy.abs() <= ALONE_RANGE {
-                            near_player = true;
-                            break;
-                        }
-                    }
-
-                    if !has_player_on_map {
-                        monster.alone = true;
-                    } else {
-                        monster.alone = !near_player;
-                    }
+                    monster.alone = !player_positions.iter().any(|&(_, x, y)| {
+                        x.abs_diff(monster.x) <= ALONE_RANGE && y.abs_diff(monster.y) <= ALONE_RANGE
+                    });
                 }
 
                 // In C#: ProcessAI only runs ProcessSearch/ProcessRoam/ProcessTarget
@@ -729,29 +726,11 @@ impl<P: WorldProvider> World<P> {
                             || rng.gen_range(0..3) == 0;
 
                         if should_search {
-                            let mut best: Option<(i32, u32)> = None;
-                            for (sid, p_map, px, py, _dir) in player_positions.iter().copied() {
-                                if p_map != map_index {
-                                    continue;
-                                }
-
-                                let dx = px - monster.x;
-                                let dy = py - monster.y;
-                                if dx.abs() > view_range || dy.abs() > view_range {
-                                    continue;
-                                }
-
-                                let dist = dx.abs().max(dy.abs());
-                                match best {
-                                    None => best = Some((dist, sid)),
-                                    Some((best_dist, _)) if dist < best_dist => {
-                                        best = Some((dist, sid));
-                                    }
-                                    _ => {}
-                                }
-                            }
-
-                            if let Some((_dist, sid)) = best {
+                        let best = player_positions.iter().filter_map(|&(sid, x, y)| {
+                            let dist = x.abs_diff(monster.x).max(y.abs_diff(monster.y));
+                            (dist <= view_range as u32).then_some((dist, y, x, sid))
+                        }).min();
+                        if let Some((_, _, _, sid)) = best {
                                 monster.ai_state = MonsterAiState::Chase;
                                 monster.target_session_id = Some(sid);
                             } else {
@@ -767,6 +746,9 @@ impl<P: WorldProvider> World<P> {
                 // turn or step, mirroring C# MonsterObject.ProcessRoam.
                 // -----------------------------
                 if monster.target_session_id.is_none() {
+                    if super::monster::attacks::rooted(ai) || now_ms < monster.next_move_time_ms {
+                        continue;
+                    }
                     if now_ms >= monster.roam_time_ms {
                         monster.roam_time_ms = now_ms.saturating_add(1_000);
 
@@ -871,110 +853,20 @@ impl<P: WorldProvider> World<P> {
                     None => continue,
                 };
 
-                // Find the latest position of the current target.
-                let mut target_pos: Option<(i32, i32)> = None;
-                for (sid, p_map, px, py, _dir) in player_positions.iter().copied() {
-                    if sid == target_sid && p_map == map_index {
-                        target_pos = Some((px, py));
-                        break;
-                    }
-                }
-
-                let (tx, ty) = match target_pos {
-                    Some(pos) => pos,
-                    None => {
-                        monster.ai_state = MonsterAiState::Idle;
-                        monster.target_session_id = None;
-                        continue;
-                    }
+                let Some(p) = self.players.get(&target_sid).filter(|p| {
+                    p.map_index == map_index && !p.dead && p.hp > 0 && !p.hidden
+                }) else {
+                    monster.ai_state = MonsterAiState::Idle;
+                    monster.target_session_id = None;
+                    continue;
                 };
-
-                let dx_full = tx - monster.x;
-                let dy_full = ty - monster.y;
-                let dist_full = dx_full.abs().max(dy_full.abs());
-
-                // If in melee range (adjacent tile, not same cell), schedule an
-                // attack instead of moving. This mirrors C#
-                // MonsterObject.InAttackRange which checks
-                //   Target.CurrentLocation != CurrentLocation &&
-                //   Functions.InRange(CurrentLocation, Target.CurrentLocation, 1)
-                // where InRange uses a Chebyshev distance. Attacks are gated by
-                // a separate attack cooldown derived from MonsterInfo.AttackSpeed.
-                if dist_full == 1 {
-                    if now_ms >= monster.next_attack_time_ms {
-                        let sx = dx_full.clamp(-1, 1);
-                        let sy = dy_full.clamp(-1, 1);
-                        let dir = match (sx, sy) {
-                            (0, -1) => 0,
-                            (1, -1) => 1,
-                            (1, 0) => 2,
-                            (1, 1) => 3,
-                            (0, 1) => 4,
-                            (-1, 1) => 5,
-                            (-1, 0) => 6,
-                            (-1, -1) => 7,
-                            _ => monster.direction,
-                        };
-                        monster.direction = dir;
-
-                        events.push(WorldEvent::ObjectAttack {
-                            session_id: monster.id as u32,
-                            map_index,
-                            x: monster.x,
-                            y: monster.y,
-                            direction: dir,
-                            spell: 0,
-                            level: 0,
-                            attack_type: 0,
-                        });
-
-                        pending_attacks.push((
-                            monster.id,
-                            map_index,
-                            target_sid,
-                            monster.monster_index,
-                        ));
-
-                        let delay_ms = Self::compute_monster_attack_delay_ms(attack_speed);
-                        monster.next_attack_time_ms = now_ms.saturating_add(delay_ms);
-                    }
-
-                    // When already in attack range we do not move this tick.
+                let target = crystal_game_model::Position { x: p.x, y: p.y };
+                let Some(base_dir) = self.monster_action(monster, target_sid, target, events) else {
                     continue;
-                }
-
-                // Step at most one tile towards the target (8-directional),
-                // respecting the per-monster movement cooldown.
-                if monster.next_move_time_ms != 0 && now_ms < monster.next_move_time_ms {
-                    continue;
-                }
-
-                // Compute the primary direction towards the target using the
-                // same 8-way scheme as the C# server, then attempt to walk in
-                // that direction. If blocked (by map tiles or other
-                // blocking objects), try up to 7 alternative directions by
-                // rotating clockwise or counter-clockwise, mirroring
-                // MonsterObject.MoveTo/Walk behaviour.
-
-                let base_step_x = dx_full.clamp(-1, 1);
-                let base_step_y = dy_full.clamp(-1, 1);
-
-                // If we cannot determine a primary step, skip movement.
-                if base_step_x == 0 && base_step_y == 0 {
-                    continue;
-                }
-
-                let base_dir: u8 = match (base_step_x, base_step_y) {
-                    (0, -1) => 0,
-                    (1, -1) => 1,
-                    (1, 0) => 2,
-                    (1, 1) => 3,
-                    (0, 1) => 4,
-                    (-1, 1) => 5,
-                    (-1, 0) => 6,
-                    (-1, -1) => 7,
-                    _ => monster.direction,
                 };
+                if now_ms < monster.next_move_time_ms {
+                    continue;
+                }
 
                 let mut candidate_dirs: [u8; 8] = [0; 8];
                 candidate_dirs[0] = base_dir;
@@ -997,22 +889,7 @@ impl<P: WorldProvider> World<P> {
                 let mut moved = false;
 
                 for &dir in &candidate_dirs {
-                    let (step_x, step_y) = match dir {
-                        0 => (0, -1),
-                        1 => (1, -1),
-                        2 => (1, 0),
-                        3 => (1, 1),
-                        4 => (0, 1),
-                        5 => (-1, 1),
-                        6 => (-1, 0),
-                        7 => (-1, -1),
-                        _ => (0, 0),
-                    };
-
-                    if step_x == 0 && step_y == 0 {
-                        continue;
-                    }
-
+                    let (step_x, step_y) = crystal_game_model::movement::DIRECTIONS[dir as usize];
                     let new_x = monster.x.saturating_add(step_x);
                     let new_y = monster.y.saturating_add(step_y);
                     if new_x < 0 || new_y < 0 {
@@ -1076,16 +953,13 @@ impl<P: WorldProvider> World<P> {
                     // All directions blocked this tick; monster stays put.
                 }
             }
+            for index in retreating.into_iter().rev() {
+                self.retreat_underground(monsters.swap_remove(index), now_ms);
+            }
         }
 
         // Restore the monsters map to the world state.
         self.monsters = monsters_map;
-
-        // Resolve pending monster attacks against players after we finish
-        // iterating over the monsters map to avoid borrow conflicts.
-        for (monster_id, map_index, target_sid, monster_index) in pending_attacks {
-            self.resolve_monster_attack(monster_id,map_index,target_sid,monster_index,events);
-        }
 
         // Resolve pending pet attacks against monsters after the main AI loop,
         // mirroring the core player->monster combat flow but attributing
@@ -1789,10 +1663,8 @@ impl<P: WorldProvider> World<P> {
             });
         }
 
-        // Resolve pending guard hits against players using the same
-        // MonsterHitPlayer model as generic monster AI.
         for (monster_id, map_index, target_sid, monster_index) in pending_guard_hits {
-            self.resolve_monster_attack(monster_id,map_index,target_sid,monster_index,events);
+            self.schedule_guard_hit(monster_id, map_index, target_sid, monster_index);
         }
     }
 
@@ -1879,7 +1751,10 @@ impl<P: WorldProvider> World<P> {
     ) -> Vec<MonsterInstance> {
         let Some(info)=self.provider.get_monster_info(respawn.monster_index) else{return Vec::new()};
         let base_hp=info.stats.get(Stat::HP).max(1);
-        let digging=info.ai==24;
+        let digging = Self::starts_underground(info.ai);
+        let next_attack_time_ms = if info.ai == 13 {
+            self.time_ms.saturating_add(Self::compute_monster_attack_delay_ms(info.attack_speed))
+        } else { 0 };
         let spread=i32::from(respawn.spread);
         let x0=respawn.location_x.saturating_sub(spread).max(0);
         let x1=respawn.location_x.saturating_add(spread).min(i32::from(map.width)-1);
@@ -1928,7 +1803,8 @@ impl<P: WorldProvider> World<P> {
                 ai_state: MonsterAiState::Idle,
                 target_session_id: None,
                 next_move_time_ms: 0,
-                next_attack_time_ms: 0,
+                next_attack_time_ms,
+                fear_until_ms: 0,
                 search_time_ms: 0,
                 roam_time_ms: 0,
                 route_index: -1,

@@ -631,6 +631,7 @@ pub struct World<P: WorldProvider> {
     pub(crate) refine_config:super::configs::RefineConfig,
     pub(crate) skill_rng:rand::rngs::StdRng,
     pub(crate) strikes: super::combat::impact::Strikes,
+    pub(crate) monster_hits: super::combat::monsters::MonsterHits,
     pub(crate) support:super::skills::support::Support,
     /// Per-map respawn runtime state, mirroring C# MapRespawn in a simplified form.
     pub(crate) respawns: HashMap<i32, Vec<RespawnRuntime>>,
@@ -701,6 +702,7 @@ impl<P: WorldProvider> World<P> {
             ground: Default::default(),
             skill_rng:rand::rngs::StdRng::from_entropy(),
             strikes: Default::default(),
+            monster_hits: Default::default(),
             support: Default::default(),
             respawns: HashMap::new(),
             respawn_tick_counter: 0,
@@ -3181,6 +3183,7 @@ impl<P: WorldProvider> World<P> {
         // 返回角色列表后同一连接可立即切换角色，延时事件不能继承给新角色。
         self.forget_poison_owner(session_id);
         self.strikes.forget(session_id);
+        self.monster_hits.forget(session_id);
         self.support.forget(session_id);
         self.pending_magic_hits.retain(|hit| hit.attacker_session_id != session_id);
         for wall in &mut self.fire_walls {

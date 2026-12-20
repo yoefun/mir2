@@ -561,6 +561,25 @@ impl Batch {
                 ..
             } => self.personal(attacker_session_id, event),
             // 个人事件在连接线程调用与即时指令相同的处理器。涉及存档、背包、传送或二次广播。
+            // 赤月的地刺在攻击帧一并排队，所有观察者都先看到标记再收到命中。
+            ObjectEffect {
+                session_id,
+                effect: 4,
+            } => {
+                if let Some((map, x, y, _)) = w.player_position(session_id) {
+                    self.many(
+                        &near(map, x, y),
+                        SObjectEffect {
+                            object_id: session_id,
+                            effect: 4,
+                            effect_type: 0,
+                            delay_time: 0,
+                            time: 0,
+                        }
+                        .encode(),
+                    );
+                }
+            }
             ReputationChanged { session_id, .. }
             | DurabilityChanged { session_id, .. }
             | GainExperience { session_id, .. }

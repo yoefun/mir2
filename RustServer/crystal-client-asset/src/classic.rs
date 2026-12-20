@@ -38,6 +38,9 @@ pub enum Library {
     Weapon(u16),
     Npc(u16),
     Monster(u16),
+    MonsterGlow(u16),
+    Dragon,
+    DragonGlow,
 }
 
 impl Library {
@@ -46,14 +49,19 @@ impl Library {
             Self::SelectGlow => Self::Select,
             Self::GlowTile(i) => Self::Tile(i),
             Self::SpellGlow(i) => Self::Spell(i),
+            Self::MonsterGlow(i) => Self::Monster(i),
+            Self::DragonGlow => Self::Dragon,
             _ => self,
         }
     }
     pub fn filename(self) -> Option<String> {
         let base = match self {
-            Self::SelectGlow | Self::GlowTile(_) | Self::SpellGlow(_) => {
-                return self.source().filename()
-            }
+            Self::Dragon => "Dragon".into(),
+            Self::SelectGlow
+            | Self::GlowTile(_)
+            | Self::SpellGlow(_)
+            | Self::MonsterGlow(_)
+            | Self::DragonGlow => return self.source().filename(),
             Self::Spell(1) => "Magic".into(),
             Self::Spell(i @ 2..=3) => format!("Magic{i}"),
             Self::Spell(_) => return None,

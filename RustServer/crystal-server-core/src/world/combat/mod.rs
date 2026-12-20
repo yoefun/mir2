@@ -4,6 +4,7 @@ mod control;
 mod death;
 mod experience;
 pub(crate) mod impact;
+pub(crate) mod monsters;
 pub mod utils;
 mod wear;
 

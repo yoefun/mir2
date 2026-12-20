@@ -172,3 +172,14 @@ Bevy	生命魔力和经验条限制边界并保留最小可见像素	game::hud::
 启动	超限的物品定义在玩家登录前返回错误	connection::tests::content::oversized_item_fails_setup_instead_of_panicking_on_login
 启动	内容快照共享且全表索引等价原查询	connection::tests::content::world_and_sessions_share_the_original_rows_and_lookup_order
 启动	稀疏负数及重复编号仍返回原表首条记录	world::provider::runtime::sparse_negative_and_duplicate_content_ids_keep_the_first_row
+怪物	掷斧骷髅先后退再发射并按距离命中	connection::tests::skills::enemies::axe_skeleton_retreats_before_throw_and_hits_after_flight
+怪物	触龙神在命中时检查七格范围与进出目标	connection::tests::skills::enemies::centipede_checks_seven_tile_area_at_impact_instead_of_attack_time
+怪物	近战出手后同图追踪且换图或重登不受旧伤害	connection::tests::skills::enemies::committed_hit_tracks_same_map_but_never_crosses_map_or_logout
+怪物	食人花出土延迟攻击缩回恢复且不产生矿洞	connection::tests::skills::enemies::plant_appears_before_attack_hides_and_recovers_without_digging_a_hole
+怪物	赤月恶魔一次出手为每个目标标记地刺并延迟扣血	connection::tests::skills::enemies::red_moon_announces_one_swing_and_marks_each_target_before_damage
+怪物	骷髅枪兵直线穿透分时命中且生命包仅发本人	connection::tests::skills::enemies::spearman_line_has_distinct_hits_and_private_vitals
+特效	飞斧弓箭雷电和赤月地刺按图库方向及命中时间播放	effects::monsters::tests::axes_arrows_and_lightning_use_monster_libraries_at_impact_time
+特效	食人花与触龙神在原位置倒放钻地帧	effects::monsters::tests::burrowing_displays_frames_in_reverse_and_stays_on_its_tile
+怪物	近战远程和直线攻击范围角度防御类型及延迟	world::monster::attacks::ranges_line_angles_and_damage_types_follow_monster_classes
+怪物	暗黑魔王蝎子王和雷电僵尸按朝向攻击且不发送虚假目标	connection::tests::skills::enemies::dark_devil_area_and_king_scorpion_line_have_no_target_id
+怪物	牛魔王远攻随主目标移动并在退出时取消波及伤害	connection::tests::skills::enemies::minotaur_splash_follows_the_target_and_requires_a_live_anchor

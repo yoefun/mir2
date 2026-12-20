@@ -1,12 +1,34 @@
 //! 读取服务端导出的有效内容，按客户端实际库名与图号验证资源。只读取源库。
-use crystal_client_asset::{classic::Library, effects::plan};
-use crystal_game_model::{Cast, Position};
+use crystal_client_asset::{
+    classic::Library,
+    effects::{plan, plan_monster},
+};
+use crystal_game_model::{Cast, MonsterEffect, Position};
 use crystal_lib::{localization, LibFile};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::PathBuf,
 };
+
+const HEADINGS: [(i32, i32); 16] = [
+    (0, -5),
+    (2, -5),
+    (4, -4),
+    (5, -2),
+    (5, 0),
+    (5, 2),
+    (4, 4),
+    (2, 5),
+    (0, 5),
+    (-2, 5),
+    (-4, 4),
+    (-5, 2),
+    (-5, 0),
+    (-5, -2),
+    (-4, -4),
+    (-2, -5),
+];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1).map(PathBuf::from);
@@ -46,27 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 使用实际动画计划验证八方向动作、十六方向投射物、各级剑气和命中帧。
         let from = Position { x: 16, y: 16 };
         for level in 0..=3 {
-            for (dir, (x, y)) in [
-                (0, -5),
-                (2, -5),
-                (4, -4),
-                (5, -2),
-                (5, 0),
-                (5, 2),
-                (4, 4),
-                (2, 5),
-                (0, 5),
-                (-2, 5),
-                (-4, 4),
-                (-5, 2),
-                (-5, 0),
-                (-5, -2),
-                (-4, -4),
-                (-2, -5),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (dir, (x, y)) in HEADINGS.into_iter().enumerate() {
                 let cast = Cast {
                     owner: 1,
                     at: 0,
@@ -90,6 +92,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     },
                 );
+            }
+        }
+    }
+    // 原始帧表中的攻击、出土、投射物与收回动作，也要能完整解码。
+    let from = Position { x: 16, y: 16 };
+    for (dir, (x, y)) in HEADINGS.into_iter().enumerate() {
+        let level = 0;
+        let spell = 0;
+        let cast = Cast {
+            owner: 1,
+            at: 0,
+            spell,
+            level,
+            direction: (dir / 2) as u8,
+            from,
+            to: Position {
+                x: from.x + x,
+                y: from.y + y,
+            },
+            target_id: 2,
+        };
+        let mut check = |a: crystal_client_asset::effects::Animation| {
+            for index in a.start..a.start + a.count {
+                add(a.library, index);
+            }
+        };
+        for id in [24, 28, 64, 73, 75, 77, 92, 93, 99, 100, 101, 102] {
+            plan_monster(MonsterEffect::Ranged(id), cast, 1, &mut check);
+        }
+        for owner in 1..=3 {
+            plan_monster(
+                MonsterEffect::Ranged(67),
+                Cast { owner, ..cast },
+                1,
+                &mut check,
+            );
+        }
+        for kind in [
+            MonsterEffect::RedMoon,
+            MonsterEffect::Hide(10),
+            MonsterEffect::Hide(41),
+        ] {
+            plan_monster(kind, cast, 1, &mut check);
+        }
+    }
+    for id in [
+        10, 24, 28, 41, 61, 62, 64, 67, 69, 73, 75, 77, 92, 93, 99, 100, 101, 102,
+    ] {
+        let book = Library::Monster(id);
+        let lib = LibFile::load(root.join(book.filename().unwrap()))?;
+        for action in [9, 10, 14, 24] {
+            let Some(frame) = lib.frame(action) else {
+                continue;
+            };
+            for dir in 0..8 {
+                for step in 0..frame.count as usize {
+                    add(book, frame.index(dir, step).ok_or("怪物帧序号溢出")?);
+                }
             }
         }
     }

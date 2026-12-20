@@ -8,6 +8,7 @@ mod items;
 mod stack;
 pub use crystal_shared_proto::item::ItemGrid;
 mod objects;
+mod monsters;
 mod quests;
 mod social;
 mod status;
@@ -30,6 +31,9 @@ pub enum Pose {
     Walk,
     Run,
     Swing,
+    Swing2,
+    Shoot,
+    Rise,
     Cast,
     Hit,
     Harvest,
@@ -63,7 +67,8 @@ impl Motion {
         self.duration = match pose {
             Pose::Walk | Pose::Run => MOVE_DELAY_MS - 50,
             Pose::Hit => 250,
-            Pose::Swing | Pose::Cast => 500,
+            Pose::Swing | Pose::Swing2 | Pose::Shoot | Pose::Cast => 500,
+            Pose::Rise => 1500,
             Pose::Harvest => classic::HARVEST_DELAY_MS,
             Pose::Dead => 900,
             Pose::Skeleton => 0,
@@ -156,7 +161,7 @@ pub struct Effect {
     pub at: u64,
 }
 
-pub use crystal_game_model::Cast;
+pub use crystal_game_model::{Cast, MonsterEffect};
 
 #[derive(Default)]
 pub struct Play {
@@ -175,6 +180,7 @@ pub struct Play {
     pub social: Social,
     pub effects: VecDeque<Effect>,
     pub casts: VecDeque<Cast>,
+    pub monster_effects: VecDeque<(MonsterEffect, Cast)>,
     pub target: Option<u32>,
     pub mode: u8,
     pub pet_mode: u8,
@@ -213,6 +219,7 @@ impl Play {
         self.social.guild_prompt = None;
         self.effects.clear();
         self.casts.clear();
+        self.monster_effects.clear();
         self.target = None;
         self.merchant = Merchant::default();
         self.map_epoch = self.map_epoch.wrapping_add(1);

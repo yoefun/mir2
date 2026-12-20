@@ -112,22 +112,53 @@ impl<P: WorldProvider> World<P> {
             .collect()
     }
 
+    pub(super) fn starts_underground(ai: u8) -> bool {
+        matches!(ai, 5 | 14 | 24)
+    }
+
     /// 地下阶段不占格、不返回给旁观者，物理、魔法和宠物也不能选中。
     pub(super) fn register_spawns(&mut self, map: i32, spawned: Vec<MonsterInstance>) {
         let digging = spawned
             .first()
             .and_then(|m| self.provider.get_monster_info(m.monster_index))
-            .is_some_and(|info| info.ai == 24);
+            .is_some_and(|info| Self::starts_underground(info.ai));
         if digging {
+            self.ground.check_ms = 0;
             self.ground.buried.entry(map).or_default().extend(spawned);
         } else {
             self.monsters.entry(map).or_default().extend(spawned);
         }
     }
 
+    /// 视野差集只在怪物离开视野时查询。地下怪重新出现前不发送普通移除包。
+    pub fn monster_buried(&self, map: i32, id: u64) -> bool {
+        self.ground
+            .buried
+            .get(&map)
+            .is_some_and(|list| list.iter().any(|m| m.id == id))
+    }
+
+    pub(super) fn retreat_underground(&mut self, mut m: MonsterInstance, now: i64) {
+        self.remove_monster_from_occupancy(m.id, m.map_index, m.x, m.y);
+        if let Some(info) = self.provider.get_monster_info(m.monster_index) {
+            m.hp = m.max_hp(info);
+        }
+        m.target_session_id = None;
+        m.ai_state = super::monster::MonsterAiState::Idle;
+        m.search_time_ms = 0;
+        m.alone_time_ms = 0;
+        m.special_mode_action_time_ms = now.saturating_add(3000);
+        if self.ground.buried.is_empty() {
+            self.ground.check_ms = m.special_mode_action_time_ms;
+        } else {
+            self.ground.check_ms = self.ground.check_ms.min(m.special_mode_action_time_ms);
+        }
+        self.ground.buried.entry(m.map_index).or_default().push(m);
+    }
+
     pub(super) fn process_burrows(&mut self, now: i64, events: &mut Vec<WorldEvent>) {
         if now >= self.ground.check_ms && !self.ground.buried.is_empty() {
-            self.ground.check_ms = now.saturating_add(2_000);
+            self.ground.check_ms = i64::MAX;
             let mut buried = std::mem::take(&mut self.ground.buried);
             buried.retain(|&map, list| {
                 let nearby = self
@@ -136,22 +167,33 @@ impl<P: WorldProvider> World<P> {
                     .filter(|p| p.map_index == map && !p.dead && !p.hidden)
                     .map(|p| (p.x, p.y))
                     .collect::<Vec<_>>();
-                if nearby.is_empty() {
-                    return true;
-                }
                 let mut i = 0;
                 while i < list.len() {
+                    let due = list[i].special_mode_action_time_ms;
+                    if now < due {
+                        self.ground.check_ms = self.ground.check_ms.min(due);
+                        i += 1;
+                        continue;
+                    }
                     let (x, y) = (list[i].x, list[i].y);
+                    let next = now.saturating_add(2000);
+                    list[i].special_mode_action_time_ms = next;
                     if !nearby
                         .iter()
                         .any(|&(px, py)| px.abs_diff(x) <= 3 && py.abs_diff(y) <= 3)
                     {
+                        self.ground.check_ms = self.ground.check_ms.min(next);
                         i += 1;
                         continue;
                     }
                     let mut m = list.swap_remove(i);
+                    let ai = self
+                        .provider
+                        .get_monster_info(m.monster_index)
+                        .map(|info| info.ai);
                     let direction = m.direction;
-                    m.next_attack_time_ms = now.saturating_add(2_000);
+                    let delay = if ai == Some(5) { 1000 } else { 2000 };
+                    m.next_attack_time_ms = now.saturating_add(delay);
                     m.next_move_time_ms = m.next_attack_time_ms;
                     self.add_monster_to_occupancy(m.id, map, x, y);
                     events.push(WorldEvent::ObjectShow {
@@ -161,6 +203,9 @@ impl<P: WorldProvider> World<P> {
                         y,
                     });
                     self.monsters.entry(map).or_default().push(m);
+                    if ai != Some(24) {
+                        continue;
+                    }
                     self.ground
                         .holes
                         .entry(now.saturating_add(1_000))

@@ -4,7 +4,7 @@ use crate::{link::Link, SceneState};
 use bevy::{prelude::*, sprite::Anchor};
 use crystal_client_asset::{
     classic::{Picture, PictureCache},
-    effects::{plan, Animation, Location},
+    effects::{plan, plan_monster, Animation, Location},
 };
 use crystal_client_net::play::Play;
 use crystal_game_model::Position;
@@ -14,11 +14,26 @@ pub(crate) fn emit(
     mut link: ResMut<Link>,
     view: Res<super::terrain::View>,
 ) {
-    if link.session.play.casts.is_empty() {
+    if link.session.play.casts.is_empty() && link.session.play.monster_effects.is_empty() {
         return;
     }
-    let epoch = link.session.play.map_epoch;
-    for cast in link.session.play.casts.drain(..) {
+    let play = &mut link.session.play;
+    let epoch = play.map_epoch;
+    let mut spawn = |clip: Animation| {
+        commands.spawn((
+            SpriteBundle {
+                sprite: Sprite {
+                    anchor: Anchor::TopLeft,
+                    ..default()
+                },
+                visibility: Visibility::Hidden,
+                ..default()
+            },
+            clip,
+            StateScoped(SceneState::Game),
+        ));
+    };
+    for cast in play.casts.drain(..) {
         plan(
             cast,
             epoch,
@@ -27,21 +42,11 @@ pub(crate) fn emit(
                     .as_ref()
                     .is_some_and(|map| map.is_walkable(p.x, p.y))
             },
-            |clip| {
-                commands.spawn((
-                    SpriteBundle {
-                        sprite: Sprite {
-                            anchor: Anchor::TopLeft,
-                            ..default()
-                        },
-                        visibility: Visibility::Hidden,
-                        ..default()
-                    },
-                    clip,
-                    StateScoped(SceneState::Game),
-                ));
-            },
+            &mut spawn,
         );
+    }
+    for (kind, cast) in play.monster_effects.drain(..) {
+        plan_monster(kind, cast, epoch, &mut spawn);
     }
 }
 
@@ -75,14 +80,17 @@ pub(crate) fn animate(
             commands.entity(e).despawn();
             continue;
         }
-        let i = if matches!(a.location, Location::Missile) {
-            elapsed as usize / 30 % a.count
-        } else {
-            elapsed as usize * a.count / a.duration as usize
-        };
-        // 短动画提前解码，复用和地图相同的异步队列、上传预算与淘汰策略。
-        if i + 1 < a.count && a.at <= now + 150 {
-            cache.request(Picture(a.library, a.start + i + 1));
+        let i = a.step(elapsed);
+        if a.at <= now + 150 {
+            let offset = if matches!(a.location, Location::Missile) {
+                30
+            } else {
+                (a.duration / a.count as u64).max(1)
+            };
+            let next = a.step(elapsed.saturating_add(offset));
+            if next != i {
+                cache.request(Picture(a.library, a.start + next));
+            }
         }
         let Some(sprite) = cache.request(Picture(a.library, a.start + i)) else {
             continue;
@@ -96,6 +104,7 @@ pub(crate) fn animate(
             Location::Owner => follow(play, c.owner, c.from, now),
             Location::Target => target(),
             Location::Tile(pos) => cell(pos),
+            Location::Retract => cell(c.from),
             Location::Missile => cell(c.from).lerp(target(), elapsed as f32 / a.duration as f32),
         };
         let p = at + Vec2::new(sprite.offset.x - WIDTH / 2., HEIGHT / 2. - sprite.offset.y);

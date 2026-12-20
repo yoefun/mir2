@@ -130,7 +130,9 @@ impl Play {
             }
             Id::ObjectEffect => {
                 let m = SObjectEffect::decode(b)?;
-                if matches!(m.effect, 6 | 7) {
+                if m.effect == 4 {
+                    self.red_moon(m.object_id, now);
+                } else if matches!(m.effect, 6 | 7) {
                     if self.is_me(m.object_id) {
                         self.condition.shield = m.effect == 6;
                     } else if let Some(o) = self.nearby.get_mut(&m.object_id) {

@@ -22,11 +22,12 @@ pub(super) struct Target {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Defense {
+pub(crate) enum Defense {
     Melee,
     Armour,
     Agility,
     Magic,
+    MagicAgility,
     None,
 }
 
@@ -369,80 +370,6 @@ impl<P: WorldProvider> World<P> {
 }
 
 impl<P: WorldProvider> World<P> {
-    /// 守卫与普通怪共用一次命中、防御、死亡判定。最后的生命百分比与个人血量来自同一结果。
-    pub(crate) fn resolve_monster_attack(
-        &mut self,
-        monster_id: u64,
-        map: i32,
-        sid: SessionId,
-        index: i32,
-        events: &mut Vec<WorldEvent>,
-    ) {
-        let Some(p) = self
-            .players
-            .get(&sid)
-            .filter(|p| !p.dead && p.hp > 0 && p.map_index == map)
-        else {
-            return;
-        };
-        let Some(m) = self
-            .monsters
-            .get(&map)
-            .and_then(|ms| ms.iter().find(|m| m.id == monster_id && m.hp > 0))
-        else {
-            return;
-        };
-        let Some(info) = self.provider.get_monster_info(index) else {
-            return;
-        };
-        let mut atk = info.stats.clone();
-        atk.add(&m.buff_stats);
-        let lo = atk.get(Stat::MinDC).max(0);
-        let hi = atk.get(Stat::MaxDC).max(lo);
-        let power = rand::thread_rng()
-            .gen_range(lo..=hi)
-            .saturating_add(atk.get(Stat::AttackBonus).max(0));
-        let red = p.current_poison_mask & PoisonType::Red as u16 != 0;
-        let (damage, damage_type) = roll_damage(
-            power,
-            Defense::Melee,
-            &atk,
-            &p.stats.total,
-            if red { 90 } else { 100 },
-        );
-        if damage > 0 {
-            self.wear_equipment(sid, false, events);
-            self.wear_shield(sid, damage, events);
-        }
-        let p = self.players.get_mut(&sid).unwrap();
-        let show_struck = damage > 0 && self.time_ms >= p.next_struck_time_ms;
-        if show_struck {
-            p.next_struck_time_ms = self.time_ms.saturating_add(500);
-        }
-        if damage > 0 {
-            p.next_regen_time_ms = self.time_ms.saturating_add(10_000);
-            p.hp = p.hp.saturating_sub(damage).max(0);
-            p.dead = p.hp == 0;
-        }
-        let health_percent = (i64::from(p.hp) * 100 / i64::from(p.stats.total.get(Stat::HP).max(1)))
-            .clamp(0, 100) as u8;
-        events.push(WorldEvent::MonsterHitPlayer {
-            attacker_monster_id: monster_id,
-            session_id: sid,
-            map_index: map,
-            x: p.x,
-            y: p.y,
-            direction: p.direction,
-            damage,
-            damage_type,
-            health_percent,
-            show_struck,
-        });
-        if p.dead {
-            self.finish_player_death(sid, map, events);
-        }
-    }
-
     pub(crate) fn finish_player_death(
         &mut self,
         sid: SessionId,
@@ -470,7 +397,7 @@ impl<P: WorldProvider> World<P> {
     }
 }
 
-fn roll_damage(
+pub(super) fn roll_damage(
     power: i32,
     defense: Defense,
     attacker: &Stats,
@@ -478,13 +405,16 @@ fn roll_damage(
     armour_percent: i32,
 ) -> (i32, u8) {
     let mut rng = rand::thread_rng();
-    if matches!(defense, Defense::Melee | Defense::Agility)
-        && rng.gen_range(0..=target.get(Stat::Agility).max(0)) > attacker.get(Stat::Accuracy).max(0)
+    if matches!(
+        defense,
+        Defense::Melee | Defense::Agility | Defense::MagicAgility
+    ) && rng.gen_range(0..=target.get(Stat::Agility).max(0))
+        > attacker.get(Stat::Accuracy).max(0)
     {
         return (0, 1);
     }
     let (lo, hi) = match defense {
-        Defense::Magic => (Stat::MinMAC, Stat::MaxMAC),
+        Defense::Magic | Defense::MagicAgility => (Stat::MinMAC, Stat::MaxMAC),
         _ => (Stat::MinAC, Stat::MaxAC),
     };
     let lo = target.get(lo).max(0);

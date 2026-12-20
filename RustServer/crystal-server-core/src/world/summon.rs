@@ -93,6 +93,7 @@ impl<P: WorldProvider> World<P> {
             ai_state: MonsterAiState::Idle,
             target_session_id: None,
             next_move_time_ms: self.time_ms.saturating_add(500),
+            fear_until_ms: 0,
             next_attack_time_ms: self.time_ms.saturating_add(500),
             search_time_ms: 0,
             roam_time_ms: 0,

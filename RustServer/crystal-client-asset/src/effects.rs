@@ -1,7 +1,9 @@
 //! 经典客户端的动作图帧表。演出和真实图库检查使用相同的映射。
+mod monsters;
 use crate::classic::Library;
 use bevy::prelude::Component;
 use crystal_game_model::{Cast, Position};
+pub use monsters::plan_monster;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Location {
@@ -9,6 +11,7 @@ pub enum Location {
     Target,
     Tile(Position),
     Missile,
+    Retract,
 }
 
 #[derive(Component, Debug)]
@@ -21,6 +24,24 @@ pub struct Animation {
     pub count: usize,
     pub at: u64,
     pub duration: u64,
+}
+
+impl Animation {
+    /// 返回本帧和预读帧在原始图库中的相对位置。收回动作从最后一帧倒放。
+    pub fn step(&self, elapsed: u64) -> usize {
+        if self.count == 0 || self.duration == 0 {
+            return 0;
+        }
+        if matches!(self.location, Location::Missile) {
+            return (elapsed / 30) as usize % self.count;
+        }
+        let step = (elapsed.min(self.duration - 1) * self.count as u64 / self.duration) as usize;
+        if matches!(self.location, Location::Retract) {
+            self.count - 1 - step
+        } else {
+            step
+        }
+    }
 }
 
 fn direction16(from: Position, to: Position) -> usize {

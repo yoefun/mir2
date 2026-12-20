@@ -46,7 +46,7 @@ fn durability(p: &Pair, slot: usize) -> u16 {
         .current_dura
 }
 
-fn once(ids: &[Id], id: Id) {
+pub(super) fn once(ids: &[Id], id: Id) {
     assert_eq!(
         ids.iter().filter(|&&got| got == id).count(),
         1,
@@ -67,9 +67,15 @@ fn monster_single_attack_broadcast_and_armour_wear_respect_cooldown() {
     full(&h);
     let hp = || h.world.lock().unwrap().player_current_hp_mp(1).unwrap().0;
     let before = hp();
-    let ids = p.tick(3000);
+    let swing = p.tick(3000);
+    once(&swing, Id::ObjectAttack);
+    assert!(!swing.contains(&Id::DamageIndicator));
+    assert!(!p.tick(299).contains(&Id::Struck));
+    assert_eq!(hp(), before);
+    assert_eq!(durability(&p, 1), 1100);
+    let ids = p.tick(1);
+    assert!(!ids.contains(&Id::ObjectAttack));
     for id in [
-        Id::ObjectAttack,
         Id::Struck,
         Id::DamageIndicator,
         Id::DuraChanged,
@@ -91,8 +97,10 @@ fn monster_single_attack_broadcast_and_armour_wear_respect_cooldown() {
         (durability(&p, 0), durability(&p, 1), durability(&p, 9)),
         (2000, 1099, 10)
     );
-    assert!(!p.tick(999).contains(&Id::ObjectAttack));
+    assert!(!p.tick(699).contains(&Id::ObjectAttack));
     once(&p.tick(1), Id::ObjectAttack);
+    assert_eq!(durability(&p, 1), 1099);
+    once(&p.tick(300), Id::Struck);
     assert_eq!(durability(&p, 1), 1098);
     p.logout();
     p.enter();
@@ -137,7 +145,9 @@ fn revival_ring_saves_once_then_lethal_monster_hit_emits_one_death() {
     let map = p.server.current_map_index;
     travel(&h, &mut p, map, 12, 13);
     equip(&h, &mut p, 7, 399, 3000);
-    let ids = p.tick(3000);
+    once(&p.tick(3000), Id::ObjectAttack);
+    assert_eq!(durability(&p, 7), 3000);
+    let ids = p.tick(300);
     assert!(!ids.contains(&Id::Death), "{ids:?}");
     assert_eq!(durability(&p, 7), 1999);
     assert_eq!(
@@ -145,7 +155,9 @@ fn revival_ring_saves_once_then_lethal_monster_hit_emits_one_death() {
         h.world.lock().unwrap().player_max_hp_mp(1).unwrap().0
     );
     assert!(!p.client.play.dead);
-    let ids = p.tick(1000);
+    once(&p.tick(700), Id::ObjectAttack);
+    assert!(!p.tick(299).contains(&Id::Death));
+    let ids = p.tick(1);
     once(&ids, Id::Death);
     assert!(p.client.play.dead);
     assert_eq!(p.client.play.user.as_ref().unwrap().hp, 0);
@@ -165,11 +177,14 @@ fn actual_hit_shortens_magic_shield_by_sixty_ms_per_damage() {
     let ids = p.tick(3000);
     once(&ids, Id::ObjectAttack);
     assert!(p.client.play.condition.shield, "{ids:?}");
+    assert_eq!(hp(), start);
+    once(&p.tick(300), Id::AddBuff);
     let after = hp();
     assert!((1..=30).contains(&(start - after)));
     let remaining = |p: &Pair| p.client.play.buffs[&24].remaining_ms(p.now).unwrap();
     let duration = remaining(&p);
-    once(&p.tick(1000), Id::AddBuff);
+    once(&p.tick(700), Id::ObjectAttack);
+    once(&p.tick(300), Id::AddBuff);
     let hit = after - hp();
     assert!((1..=30).contains(&hit));
     assert_eq!(remaining(&p), duration - 1000 - 60 * hit as u64);

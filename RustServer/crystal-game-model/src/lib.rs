@@ -28,6 +28,14 @@ pub struct Cast{
     pub to:Position,
 }
 
+/// 战斗表现由网络层、资源层和场景共享。图集与帧号仅归资源层所有。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MonsterEffect {
+    Ranged(u16),
+    RedMoon,
+    Hide(u16),
+}
+
 /// 简单朝向表示（与客户端现有协议含义保持一致）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Direction2D {

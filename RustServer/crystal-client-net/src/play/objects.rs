@@ -59,7 +59,7 @@ impl Play {
         }
     }
 
-    fn pose(&mut self, id: u32, dir: Option<u8>, pose: Pose, now: u64) {
+    pub(super) fn pose(&mut self, id: u32, dir: Option<u8>, pose: Pose, now: u64) {
         let motion = if self.is_me(id) {
             &mut self.motion
         } else if let Some(o) = self.nearby.get_mut(&id) {
@@ -307,9 +307,7 @@ impl Play {
                         (m.object_id, m.hidden)
                     }
                 };
-                if let Some(o) = self.nearby.get_mut(&oid) {
-                    o.hidden = hidden
-                }
+                self.show_or_hide(id, oid, hidden, now);
             }
             Id::ObjectHealth => {
                 let m = SObjectHealth::decode(b)?;
@@ -320,9 +318,20 @@ impl Play {
                         .max(o.health_until);
                 }
             }
+            Id::ObjectRangeAttack => self.ranged_attack(SObjectRangeAttack::decode(b)?, now),
             Id::ObjectAttack => {
                 let m = SObjectAttack::decode(b)?;
-                self.pose(m.object_id, Some(m.direction), Pose::Swing, now);
+                let pose = if m.attack_type == 1
+                    && self
+                        .nearby
+                        .get(&m.object_id)
+                        .is_some_and(|actor| actor.kind == ObjectKind::Monster(61))
+                {
+                    Pose::Swing2
+                } else {
+                    Pose::Swing
+                };
+                self.pose(m.object_id, Some(m.direction), pose, now);
                 if !self.is_me(m.object_id) {
                     self.swing_effect(
                         m.object_id,

@@ -1,3 +1,4 @@
+pub(crate) mod attacks;
 use crate::stats::Stats;
 use crate::world::drop::DropInfo;
 use crate::world::types::{BuffType, PetKind};
@@ -77,6 +78,8 @@ pub struct MonsterInstance {
     /// allowed to perform a melee attack, mirroring C# MonsterObject.
     /// AttackTime / AttackSpeed.
     pub next_attack_time_ms: i64,
+    /// 掷斧骷髅尝试退让后的射击窗口。
+    pub fear_until_ms: i64,
     /// Next time (ms since epoch in world time) when this monster should
     /// re-run its target search logic, mirroring C# MonsterObject.SearchTime
     /// and SearchDelay.

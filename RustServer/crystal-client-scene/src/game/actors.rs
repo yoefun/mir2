@@ -212,7 +212,7 @@ fn fallback(kind: ObjectKind, pose: Pose) -> Frame {
             Idle => (0, 4, 500),
             Walk => (32, 6, 100),
             Run => (80, 6, 100),
-            Swing => (136, 6, 100),
+            Swing | Swing2 | Shoot | Rise => (136, 6, 100),
             Cast => (296, 6, 100),
             Hit => (360, 3, 100),
             Harvest => (344, 2, 175),
@@ -222,7 +222,7 @@ fn fallback(kind: ObjectKind, pose: Pose) -> Frame {
         _ => match pose {
             Idle => (0, 4, 500),
             Walk | Run => (32, 6, 100),
-            Swing | Cast => (80, 6, 100),
+            Swing | Swing2 | Shoot | Rise | Cast => (80, 6, 100),
             Hit => (128, 2, 100),
             Harvest => (0, 4, 500),
             Dead | Skeleton => (144, 10, 100),
@@ -278,6 +278,9 @@ fn picture(part: &Part, motion: Motion, now: u64, cache: &PictureCache) -> Pictu
         Walk => 1,
         Run => 2,
         Swing => 9,
+        Swing2 => 10,
+        Shoot => 14,
+        Rise => 24,
         Hit => 18,
         Cast => 20,
         Harvest => 19,
@@ -288,10 +291,15 @@ fn picture(part: &Part, motion: Motion, now: u64, cache: &PictureCache) -> Pictu
         .frame(lib, action)
         .filter(|f| f.count > 0)
         .or_else(|| {
-            (pose == Skeleton)
-                .then(|| cache.frame(lib, 21))
-                .flatten()
-                .filter(|f| f.count > 0)
+            match pose {
+                Skeleton => Some(21),
+                Swing2 | Shoot => Some(9),
+                Rise => Some(0),
+                _ => None,
+            }
+            .map(|fallback| cache.frame(lib, fallback))
+            .flatten()
+            .filter(|f| f.count > 0)
         })
         .unwrap_or_else(|| fallback(part.kind, pose));
     let count = frame.count.max(1) as usize;
