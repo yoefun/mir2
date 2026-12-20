@@ -431,3 +431,17 @@ impl Play {
         Ok(true)
     }
 }
+
+#[test]
+fn pets_keep_owner_suffix_and_custom_monster_names_are_not_trimmed() {
+    for (server, expected) in [
+        ("Shinsu1(无名1)", "神兽(无名1)"),
+        ("BoneFamiliar(小二)", "骷髅(小二)"),
+        ("AxeSkeleton0(Deer)", "掷斧骷髅(Deer)"),
+        ("Deer1", "鹿"),
+        ("玩家自定义1(某人)", "玩家自定义1(某人)"),
+        ("Shinsu1(未闭合", "Shinsu1(未闭合"),
+    ] {
+        assert_eq!(monster_name(server.to_owned()), expected);
+    }
+}

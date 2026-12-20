@@ -2,6 +2,7 @@
 mod character;
 pub(crate) mod guild;
 pub(crate) mod inventory;
+mod journal;
 mod npc;
 mod social;
 use crate::{
@@ -86,12 +87,22 @@ pub(crate) fn action(cmd: &Click, front: &mut Front, link: &mut Link) -> io::Res
         }
         Click::Close => close(front, link),
         Click::Page(direction) => {
+            if front.panel == Some(Panel::Quests) {
+                front.quest = None;
+                front.quest_page = None;
+                front.reward = None;
+            }
             front.page = front.page.saturating_add_signed(*direction as isize)
         }
         Click::Spell(s) => front.spell = Some(*s),
         Click::Quest(q) => {
             front.quest = Some(*q);
+            front.quest_page = None;
             front.reward = None;
+        }
+        Click::QuestPage(id, page) => {
+            front.quest = Some(*id);
+            front.quest_page = Some((*id, *page));
         }
         Click::Reward(id, n) => {
             front.quest = Some(*id);
@@ -210,20 +221,43 @@ fn heading(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, title: &str) {
 
 /// 按中文全角和拉丁半角估算行宽。先换行再分页，长文本中的金额和日期也要能读到。
 fn text_rows(lines: &[String], cells: usize) -> Vec<&str> {
+    lines
+        .iter()
+        .flat_map(|value| wrap_line(value, cells))
+        .collect()
+}
+
+fn wrap_line(value: &str, cells: usize) -> Vec<&str> {
     let mut rows = Vec::new();
-    for value in lines {
-        for line in value.split('\n') {
-            let (mut start, mut width) = (0, 0);
+    for mut line in value.split('\n') {
+        loop {
+            let mut width = 0;
+            let mut last = None;
+            let mut clause = None;
+            let mut split = None;
             for (i, ch) in line.char_indices() {
-                let size = if ch.is_ascii() { 1 } else { 2 };
-                if width > 0 && width + size > cells {
-                    rows.push(&line[start..i]);
-                    start = i;
-                    width = 0;
+                // 右标点跟前字，左括号跟后字。优先在后半行的句读处断开。
+                if i > 0
+                    && !"，。？！、：；）】》」”’…,.!?:;)]".contains(ch)
+                    && !line[..i].ends_with(['（', '【', '《', '「', '“', '‘', '(', '['])
+                {
+                    last = Some(i);
+                    if width >= cells / 2 && line[..i].ends_with(['，', '。', '；', '！', '？']) {
+                        clause = Some(i);
+                    }
                 }
-                width += size;
+                width += if ch.is_ascii() { 1 } else { 2 };
+                if i > 0 && width > cells {
+                    split = Some(clause.or(last).unwrap_or(i));
+                    break;
+                }
             }
-            rows.push(&line[start..]);
+            let Some(at) = split else {
+                rows.push(line);
+                break;
+            };
+            rows.push(&line[..at]);
+            line = &line[at..];
         }
     }
     rows
@@ -257,7 +291,7 @@ pub(crate) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
         Panel::Skills => character::skills(ui, front, play),
         Panel::Merchant => npc::draw(ui, front, play),
         Panel::Social => social::draw(ui, front, play),
-        Panel::Quests => npc::quests(ui, front, play),
+        Panel::Quests => journal::draw(ui, front, play),
         Panel::Settings => settings(ui, front, play),
         Panel::Guild => guild::draw(ui, front, play),
     }
@@ -338,4 +372,12 @@ fn chinese_dialogue_preserves_siege_date_cost_and_overflow_pages() {
         .sum::<usize>()
         <= 50));
     assert_eq!(text_rows(&["甲\n\n乙".into()], 50), ["甲", "", "乙"]);
+    let request = "欢迎来到边境村。出村之前，能替我给工艺师捎点东西吗？";
+    assert_eq!(
+        wrap_line(request, 50),
+        ["欢迎来到边境村。出村之前，", "能替我给工艺师捎点东西吗？"]
+    );
+    assert_eq!(wrap_line("甲乙（丙）", 6), ["甲乙", "（丙）"]);
+    assert_eq!(wrap_line("甲乙丙。", 6), ["甲乙", "丙。"]);
+    assert_eq!(wrap_line("甲。", 1), ["甲", "。"]);
 }

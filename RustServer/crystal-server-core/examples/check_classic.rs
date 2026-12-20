@@ -1,11 +1,13 @@
 //! 核查原表和运行时可达内容。传第二个参数时另存逐行报告，方便比对自有数据。
 #[path = "check_classic/dialogues.rs"]
 mod dialogues;
+#[path = "check_classic/quests.rs"]
+mod quests;
 #[path = "check_classic/routes.rs"]
 mod routes;
 use crystal_game_model::{
     classic,
-    locale::{display, Kind},
+    locale::{display, monster_labels, Kind},
 };
 use crystal_server_core::world::{map, WorldDatabase, WorldProvider};
 use std::{collections::BTreeSet, env, fs, path::PathBuf};
@@ -118,7 +120,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         );
     }
+    // 脚本名是导入键，图号是形象。重排编号可接受，错配形象要明确报错。
+    let labels: std::collections::HashMap<_, _> = monster_labels()
+        .map(|(_, name, image, title)| (name, (image, title)))
+        .collect();
+    let mut checked = BTreeSet::new();
     for m in &data.monster_infos {
+        if let Some(&(image, title)) = labels.get(m.name.as_str()) {
+            assert_eq!(image, m.image, "怪物 {} 图号变化", m.name);
+            assert_eq!(display(Kind::Monster, m.index, &m.name), title);
+            checked.insert(m.name.as_str());
+        } else if spawns.contains(&m.index) {
+            return Err(format!("缺少出场怪物的图号及中文名 {} {}", m.index, m.name).into());
+        }
         push(
             Kind::Monster,
             spawns.contains(&m.index),
@@ -134,6 +148,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         );
     }
+    for name in labels.keys() {
+        if !checked.contains(name) {
+            return Err(format!("怪物图号清单中有失效键 {name}").into());
+        }
+    }
+    println!(
+        "怪物原名、中文名和图号匹配 {}/{}",
+        checked.len(),
+        labels.len()
+    );
     for i in &data.item_infos {
         let i = db.get_item_info(i.index).unwrap_or(i);
         push(
@@ -176,6 +200,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         );
     }
+    quests::audit(&db, output.as_deref())?;
     let moves = dialogues::audit(&db, output.as_deref())?;
     routes::audit(&db, &root, output.as_deref(), moves)?;
     let obtainable = db

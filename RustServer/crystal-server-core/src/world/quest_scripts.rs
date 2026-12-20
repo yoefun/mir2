@@ -40,8 +40,10 @@ impl QuestInfo {
                 *line = quest_line(id, field, index, line);
             }
         }
+        for flag in &mut self.flag_tasks {
+            flag.message = crystal_game_model::locale::quest_flag(id, flag.number, &flag.message).to_owned();
+        }
         for (field, line) in [
-            ("GotoMessage", &mut self.goto_message),
             ("KillMessage", &mut self.kill_message),
             ("ItemMessage", &mut self.item_message),
             ("FlagMessage", &mut self.flag_message),
@@ -219,6 +221,23 @@ impl WorldDatabase {
             }
         }
         self.quest_infos.retain(|q| active.contains(&q.id.0));
+        // 在任务和 NPC 脚本合并后生成交付位置。旧库里有些地点已随 NPC 迁移。
+        use crystal_game_model::{classic::map_title, locale::{display, known_quest_destination, Kind}};
+        for quest in &mut self.quest_infos {
+            if !known_quest_destination(quest.id.0, &quest.goto_message) {
+                continue;
+            }
+            let Some(npc) = self.npc_infos.iter().find(|n| n.index as u32 == quest.finish_npc_index)
+                else { continue };
+            let Some(map) = self.map_infos.iter().find(|m| m.index == npc.map_index)
+                else { continue };
+            let area = match map_title(&map.file_name) {
+                Some(title) => title,
+                None => display(Kind::Map, map.index, &map.title),
+            };
+            let name = display(Kind::Npc, npc.index, &npc.name);
+            quest.goto_message = format!("前往{area}（{}，{}），找{name}交付。", npc.location_x, npc.location_y);
+        }
         let needed: HashSet<_> = self
             .quest_infos
             .iter()

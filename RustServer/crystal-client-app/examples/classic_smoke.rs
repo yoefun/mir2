@@ -251,15 +251,34 @@ fn drive(
         35 if has("人物属性") && has("背包负重") && has("布衣") && has("木剑") => {
             enter(KeyCode::Escape)
         }
-        36 if !has("人物装备") => enter(KeyCode::KeyO),
-        37 if has("返回选角") => click(370., 524.),
-        38 if *scene.get() == SceneState::Select && has("玛法旅人") => {
+        36 if !has("人物属性") => enter(KeyCode::KeyQ),
+        37 if has("任务日志") && has("助手的请求") && has("食人花叶") => {
+            click(455., 534.)
+        }
+        38 if has("进行中 1") && has("找工艺师 朱德交付") && state.age >= 24 => {
+            assert!(has("294，619") && !has("CraftsLady"));
+            capture("quests");
+        }
+        39 if !wait("quests") => enter(KeyCode::Escape),
+        40 if !has("任务日志") => enter(KeyCode::KeyO),
+        41 if has("返回选角") => click(370., 524.),
+        42 if *scene.get() == SceneState::Select && has("玛法旅人") => click(695., 622.),
+        43 if *scene.get() == SceneState::Game && has("玛法旅人") && state.age >= 25 => {
+            enter(KeyCode::KeyQ)
+        }
+        44 if has("任务日志") && has("进行中 1") && has("找工艺师 朱德交付") => {
+            click(455., 534.)
+        }
+        45 if has("已完成 1") && has("工艺师的请求") => enter(KeyCode::Escape),
+        46 if !has("任务日志") => enter(KeyCode::KeyO),
+        47 if has("返回选角") => click(370., 524.),
+        48 if *scene.get() == SceneState::Select && has("玛法旅人") => {
             if let Ok(reason) = std::fs::read_to_string(state.out.join("failure.txt")) {
                 panic!("{reason}");
             }
             std::fs::write(
                 state.out.join("passed.txt"),
-                "登录、注册、建角、地图、背包、穿戴、人物属性、聊天、返回选角与重登均通过",
+                "登录、注册、建角、地图、背包、穿戴、人物属性、聊天、接取任务、重登交付与后续任务均通过",
             )
             .unwrap();
             exit.send(AppExit::Success);

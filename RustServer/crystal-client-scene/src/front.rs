@@ -57,6 +57,7 @@ pub(crate) struct Front {
     pub slot: Option<usize>,
     pub spell: Option<u8>,
     pub quest: Option<i32>,
+    pub quest_page: Option<(i32, usize)>,
     pub reward: Option<usize>,
     pub confirm_item: Option<u64>,
     pub items: super::dialogs::inventory::Controls,
@@ -94,6 +95,7 @@ impl Default for Front {
             slot: None,
             spell: None,
             quest: None,
+            quest_page: None,
             reward: None,
             confirm_item: None,
             items: default(),
@@ -157,6 +159,7 @@ impl Front {
         self.slot = None;
         self.spell = None;
         self.quest = None;
+        self.quest_page = None;
         self.reward = None;
         self.confirm_item = None;
         self.reset_items();
@@ -203,6 +206,7 @@ pub(crate) enum Click {
     Item(super::dialogs::inventory::Command),
     Spell(u8),
     Quest(i32),
+    QuestPage(i32, usize),
     Reward(i32, usize),
     Activate,
     Drop,

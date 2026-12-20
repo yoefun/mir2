@@ -2,6 +2,7 @@
 use std::{collections::HashMap, sync::OnceLock};
 
 pub(crate) const ITEMS: &str = include_str!("../../../assets/zh-CN/ClassicItems.csv");
+pub(crate) const MONSTERS: &str = include_str!("../../../assets/zh-CN/ClassicMonsters.csv");
 pub(crate) const MAPS: &str = include_str!("../../../assets/zh-CN/ClassicMaps.csv");
 
 pub(crate) fn rows(
@@ -63,7 +64,7 @@ mod tests {
 
     #[test]
     fn tables_are_unambiguous_and_in_chinese() {
-        for csv in [ITEMS, MAPS] {
+        for csv in [ITEMS, MAPS, MONSTERS] {
             let mut ids = HashSet::new();
             let mut keys = HashSet::new();
             for (id, key, _, zh) in rows(csv) {

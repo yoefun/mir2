@@ -183,3 +183,41 @@ fn kills_survive_reconnect_and_rejected_commit_leaves_everything_untouched() {
     assert_eq!(bag(&p, 1176), 1);
     assert!(p.client.play.quest_visible(6));
 }
+
+#[test]
+fn quest_progress_uses_the_real_delivery_npc_after_reconnect_and_preserves_custom_directions() {
+    for (source, expected) in [
+        (
+            "Deliver Leaves to CraftsLady",
+            "前往比奇省（6，11），找工艺师 朱德交付。",
+        ),
+        (
+            "把树叶送到 CraftsLady 那里。",
+            "前往比奇省（6，11），找工艺师 朱德交付。",
+        ),
+        ("请到村口的井边等我。", "请到村口的井边等我。"),
+    ] {
+        let h = Setup::configure(true, |db| {
+            // 测试地图将交付 NPC 移到了 (6, 11)。导入须用新位置替换旧库预译文字。
+            db.quest_infos
+                .iter_mut()
+                .find(|q| q.id.0 == 1)
+                .unwrap()
+                .goto_message = source.into();
+            db.apply_classic_rules();
+        });
+        let mut p = h.player();
+        let ids = p.act(Action::AcceptQuest(1));
+        assert!(ids.contains(&Id::ChangeQuest), "{ids:?}");
+        let check = |p: &Pair| {
+            let social = &p.client.play.social;
+            assert_eq!(social.active[&1].last().map(String::as_str), Some(expected));
+            assert_eq!(social.quests[&1].finish_npc, npc_object_id(4));
+            assert_eq!(social.quests[&1].tasks, ["把5片食人花叶交给工艺师朱德。"]);
+        };
+        check(&p);
+        p.logout();
+        p.enter();
+        check(&p);
+    }
+}
