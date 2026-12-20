@@ -380,9 +380,9 @@ impl LoginConnection {
                         (weapon, weapon_effect, armour, wing_effect, light, mount_type)
                     };
 
-                    let (is_hidden, is_riding_mount, (dead,poison,shield)) = {
+                    let (is_hidden, is_riding_mount, (dead,poison,shield), name_colour_argb) = {
                         let world = self.world.lock().unwrap();
-                        (world.player_hidden(sid), world.player_riding_mount(sid),world.player_condition(sid))
+                        (world.player_hidden(sid), world.player_riding_mount(sid),world.player_condition(sid),world.visible_name_colour(self.session_id,sid))
                     };
 
                     let pkt = SObjectPlayer {
@@ -390,7 +390,7 @@ impl LoginConnection {
                         name: snap.name,
                         guild_name: snap.guild_name,
                         guild_rank_name: snap.guild_rank_name,
-                        name_colour_argb: snap.name_colour_argb,
+                        name_colour_argb,
                         class: snap.class,
                         gender: snap.gender,
                         level: snap.level,

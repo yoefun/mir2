@@ -1,5 +1,6 @@
 //! 弹窗只持有选择状态。价格、数量、可用服务与任务来自已收到的服务端数据。
 mod character;
+pub(crate) mod guild;
 mod inventory;
 mod npc;
 mod social;
@@ -27,6 +28,14 @@ pub(crate) enum Panel {
 pub(crate) fn close(front: &mut Front, link: &mut Link) {
     let play = &link.session.play;
     let packet = match front.panel {
+        Some(Panel::Guild) if play.social.guild_prompt.is_some() => {
+            play.social.guild_prompt.map(|prompt| {
+                Action::Guild(crystal_client_net::play::GuildAction::Answer(
+                    prompt,
+                    String::new(),
+                ))
+            })
+        }
         Some(Panel::Merchant) if play.merchant.id.is_some() => Some(Action::Call("@EXIT".into())),
         Some(Panel::Social) if play.social.trade.is_some() => Some(Action::CancelTrade),
         Some(Panel::Social) if play.social.invite.is_some() => Some(Action::Reply(false)),
@@ -56,6 +65,7 @@ pub(crate) fn action(cmd: &Click, front: &mut Front, link: &mut Link) -> io::Res
     let mut update = true;
     let mut send = None;
     match cmd {
+        Click::Guild(command) => send = guild::action(command, front, play)?,
         Click::Panel(next) => {
             let toggle = front.panel != Some(*next);
             close(front, link);
@@ -250,7 +260,7 @@ pub(crate) fn draw(ui: &mut Ui, front: &Front, play: &Play) {
         Panel::Social => social::draw(ui, front, play),
         Panel::Quests => npc::quests(ui, front, play),
         Panel::Settings => settings(ui, front, play),
-        Panel::Guild => social::guild(ui, play),
+        Panel::Guild => guild::draw(ui, front, play),
     }
 }
 

@@ -36,6 +36,7 @@ impl Play {
         self.nearby.insert(
             id,
             Actor {
+                guild_name: String::new(),
                 name_colour_argb: -1,
                 kind,
                 name,
@@ -131,6 +132,7 @@ impl Play {
                         m.dead,
                     );
                     if let Some(o) = self.nearby.get_mut(&m.object_id) {
+                        o.guild_name = m.guild_name;
                         o.name_colour_argb = m.name_colour_argb;
                         o.condition = Condition {
                             poison: m.poison,

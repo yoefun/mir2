@@ -27,6 +27,7 @@ use crystal_server_core::account::{
     verify_password_hash,
 };
 use crystal_server_core::guild::GuildInfo;
+mod guild;
 use crystal_server_core::item::{decode_item_slots, encode_item_slots, Inventory, Equipment};
 use crystal_shared_proto::item_types::UserItemData;
 use crystal_server_core::world::magic::UserMagic;
@@ -784,7 +785,10 @@ impl AccountStore for SqliteAccountStore {
         self.with_conn(|conn| {
             let tx = Self::map_sql_err(conn.unchecked_transaction())?;
             let rows = Self::map_sql_err(tx.execute(
-                "DELETE FROM characters WHERE account_id = ?1 AND idx = ?2", (account_id, index),
+                // C# 只做软删除。这里是物理删除，留在行会中的角色须先退会，防止重名继承权限。
+                "DELETE FROM characters WHERE account_id = ?1 AND idx = ?2
+                 AND NOT EXISTS (SELECT 1 FROM character_guilds g JOIN guilds ON guilds.name=g.guild_name
+                                 WHERE g.account_id=?1 AND g.idx=?2)", (account_id, index),
             ))?;
             if rows == 0 { return Ok(false); }
             // The legacy schema references the account, not the composite character key.
@@ -1208,13 +1212,18 @@ impl AccountStore for SqliteAccountStore {
 
             while let Some(row) = Self::map_sql_err(rows.next())? {
                 let json: String = Self::map_sql_err(row.get(0))?;
-                let guild: GuildInfo = serde_json::from_str(&json)
+                let mut guild: GuildInfo = serde_json::from_str(&json)
                     .map_err(|e| StoreError::Serde(e.to_string()))?;
+                Self::hydrate_guild(conn, &mut guild)?;
                 guilds.push(guild);
             }
 
             Ok(guilds)
         })
+    }
+
+    fn save_guild_state(&self, guild: &GuildInfo, assets: Option<&CharacterAssets>, members: bool) -> Result<(), StoreError> {
+        self.commit_guild(guild, assets, members)
     }
 
     fn save_guild(&self, guild: &GuildInfo) -> Result<(), StoreError> {
@@ -1401,12 +1410,6 @@ enum SaveTask {
         idx: i32,
         magics: Vec<UserMagic>,
     },
-    CharacterGuild {
-        account_id: String,
-        idx: i32,
-        guild_name: String,
-        rank_index: u8,
-    },
     CharacterMail {
         account_id: String,
         idx: i32,
@@ -1422,12 +1425,6 @@ enum SaveTask {
         idx: i32,
         hero_state: StoredHeroState,
     },
-    SaveGuild {
-        guild: GuildInfo,
-    },
-    DeleteGuild {
-        guild_id: i32,
-    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1438,16 +1435,9 @@ struct PendingCharacter {
     position: Option<CharacterPosition>,
     bind: Option<CharacterPosition>,
     magics: Option<Vec<UserMagic>>,
-    guild: Option<(String, u8)>,
     mail: Option<Vec<StoredMail>>,
     friends: Option<Vec<StoredFriend>>,
     hero_state: Option<StoredHeroState>,
-}
-
-#[derive(Clone, Debug, Default)]
-struct PendingGuild {
-    guild: Option<GuildInfo>,
-    delete: bool,
 }
 
 type CharKey = (String, i32);
@@ -1456,7 +1446,6 @@ fn apply_save_task(
     store: &SqliteAccountStore,
     task: SaveTask,
     chars: &mut HashMap<CharKey, PendingCharacter>,
-    guilds: &mut HashMap<i32, PendingGuild>,
 ) {
     match task {
         SaveTask::FlushCharacter(key, reply) => {
@@ -1490,15 +1479,6 @@ fn apply_save_task(
             let entry = chars.entry((account_id, idx)).or_default();
             entry.magics = Some(magics);
         }
-        SaveTask::CharacterGuild {
-            account_id,
-            idx,
-            guild_name,
-            rank_index,
-        } => {
-            let entry = chars.entry((account_id, idx)).or_default();
-            entry.guild = Some((guild_name, rank_index));
-        }
         SaveTask::CharacterMail { account_id, idx, mails } => {
             let entry = chars.entry((account_id, idx)).or_default();
             entry.mail = Some(mails);
@@ -1515,16 +1495,6 @@ fn apply_save_task(
             let entry = chars.entry((account_id, idx)).or_default();
             entry.hero_state = Some(hero_state);
         }
-        SaveTask::SaveGuild { guild } => {
-            let entry = guilds.entry(guild.id.0).or_default();
-            entry.guild = Some(guild);
-            entry.delete = false;
-        }
-        SaveTask::DeleteGuild { guild_id } => {
-            let entry = guilds.entry(guild_id).or_default();
-            entry.guild = None;
-            entry.delete = true;
-        }
     }
 }
 
@@ -1539,7 +1509,6 @@ impl PendingCharacter {
         if let Some(pos) = &self.position { store.save_character_position(id, idx, pos)?; }
         if let Some(pos) = &self.bind { store.save_character_bind(id, idx, pos)?; }
         if let Some(magics) = &self.magics { store.save_character_magics(id, idx, magics)?; }
-        if let Some((name, rank)) = &self.guild { store.save_character_guild(id, idx, name, *rank)?; }
         if let Some(mail) = &self.mail { store.save_character_mail(id, idx, mail)?; }
         if let Some(friends) = &self.friends { store.save_character_friends(id, idx, friends)?; }
         if let Some(hero) = &self.hero_state { store.save_character_hero_state(id, idx, hero)?; }
@@ -1550,7 +1519,6 @@ impl PendingCharacter {
 fn flush_pending(
     store: &SqliteAccountStore,
     chars: &mut HashMap<CharKey, PendingCharacter>,
-    guilds: &mut HashMap<i32, PendingGuild>,
 ) {
     // 保留写入失败的更新，下一轮重试。使用已经初始化的存储，避免每轮重建表。
     chars.retain(|key, pending| {
@@ -1560,20 +1528,11 @@ fn flush_pending(
         }
         false
     });
-
-    for (id, pending) in guilds.drain() {
-        if pending.delete {
-            let _ = AccountStore::delete_guild(store, id);
-        } else if let Some(guild) = pending.guild {
-            let _ = AccountStore::save_guild(store, &guild);
-        }
-    }
 }
 
 fn run_async_worker(db_path: PathBuf, rx: mpsc::Receiver<SaveTask>, flush_interval: Duration) {
     let store = SqliteAccountStore { path: db_path };
     let mut chars: HashMap<CharKey, PendingCharacter> = HashMap::new();
-    let mut guilds: HashMap<i32, PendingGuild> = HashMap::new();
     let mut last_flush = Instant::now();
 
     loop {
@@ -1583,19 +1542,19 @@ fn run_async_worker(db_path: PathBuf, rx: mpsc::Receiver<SaveTask>, flush_interv
 
         match rx.recv_timeout(timeout) {
             Ok(task) => {
-                apply_save_task(&store, task, &mut chars, &mut guilds);
+                apply_save_task(&store, task, &mut chars);
 
                 if last_flush.elapsed() >= flush_interval {
-                    flush_pending(&store, &mut chars, &mut guilds);
+                    flush_pending(&store, &mut chars);
                     last_flush = Instant::now();
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                flush_pending(&store, &mut chars, &mut guilds);
+                flush_pending(&store, &mut chars);
                 last_flush = Instant::now();
             }
             Err(RecvTimeoutError::Disconnected) => {
-                flush_pending(&store, &mut chars, &mut guilds);
+                flush_pending(&store, &mut chars);
                 break;
             }
         }
@@ -1645,6 +1604,13 @@ impl AccountStore for AsyncAccountStore {
     fn save_progress(&self, assets:&CharacterAssets, level:u16, journal:&QuestJournal)->Result<(),StoreError>{
         self.flush_character(&assets.account,assets.index)?;
         self.sync_store().save_progress(assets,level,journal)
+    }
+
+    fn save_guild_state(&self, guild: &GuildInfo, assets: Option<&CharacterAssets>, members: bool) -> Result<(), StoreError> {
+        if let Some(a) = assets {
+            self.flush_character(&a.account, a.index)?;
+        }
+        self.sync_store().commit_guild(guild, assets, members)
     }
 
     fn save_trade(&self,changes:&[CharacterAssets;2])->Result<(),StoreError>{
@@ -1879,15 +1845,8 @@ impl AccountStore for AsyncAccountStore {
         guild_name: &str,
         rank_index: u8,
     ) -> Result<(), StoreError> {
-        let task = SaveTask::CharacterGuild {
-            account_id: account_id.to_string(),
-            idx: index,
-            guild_name: guild_name.to_string(),
-            rank_index,
-        };
-        self.tx
-            .send(task)
-            .map_err(|e| StoreError::Io(io::Error::new(io::ErrorKind::Other, format!("async save_character_guild failed: {}", e))))
+        // 旧版单表写入也同步完成，避免延迟的名单覆盖之后提交的行会事务。
+        self.sync_store().save_character_guild(account_id, index, guild_name, rank_index)
     }
 
     fn load_all_guilds(&self) -> Result<Vec<GuildInfo>, StoreError> {
@@ -1896,17 +1855,11 @@ impl AccountStore for AsyncAccountStore {
     }
 
     fn save_guild(&self, guild: &GuildInfo) -> Result<(), StoreError> {
-        let task = SaveTask::SaveGuild { guild: guild.clone() };
-        self.tx
-            .send(task)
-            .map_err(|e| StoreError::Io(io::Error::new(io::ErrorKind::Other, format!("async save_guild failed: {}", e))))
+        self.sync_store().save_guild(guild)
     }
 
     fn delete_guild(&self, id: i32) -> Result<(), StoreError> {
-        let task = SaveTask::DeleteGuild { guild_id: id };
-        self.tx
-            .send(task)
-            .map_err(|e| StoreError::Io(io::Error::new(io::ErrorKind::Other, format!("async delete_guild failed: {}", e))))
+        self.sync_store().delete_guild(id)
     }
 
     fn find_character_by_name(&self, name: &str) -> Result<Option<(String, i32)>, StoreError> {

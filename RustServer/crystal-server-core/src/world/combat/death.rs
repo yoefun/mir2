@@ -14,6 +14,10 @@ impl<P: WorldProvider> World<P> {
             return true;
         };
         attacker == target
+            || self
+                .players
+                .get(&attacker)
+                .is_some_and(|a| self.guilds_at_war(&a.guild_name, &t.guild_name))
             || t.pk_points >= 200
             || self.time_ms <= t.brown_time_ms
             || self

@@ -80,11 +80,8 @@ impl LoginConnection {
             closing: false,
             pending_moves: VecDeque::new(),
             last_move_kind: None,
-            can_create_guild: false,
             is_gm: false,
             gm_login: false,
-            pending_guild_invite: None,
-            guild_can_request_items: true,
             world_map_setup_sent: false,
             sent_map_infos: HashSet::new(),
             trade_partner: None,
@@ -174,10 +171,13 @@ impl LoginConnection {
 
         // Remove the player from the world state and occupancy tracking so
         // that disconnected characters no longer block movement.
-        {
+        let guild = {
             let mut world = self.world.lock().unwrap();
+            let guild = world.player_guild_name(self.session_id).unwrap_or_default();
             world.remove_player_from_world(self.session_id);
-        }
+            guild
+        };
+        self.guild_presence(&guild, false, &mut Vec::new());
 
         if let Some(members_before) = party_members_before {
             let total = members_before.len();

@@ -159,6 +159,7 @@ impl LoginConnection {
                 self.current_storage_npc_id = Some(npc.index as u32);
                 out.push(Self::encode_raw(SNpcStorage.encode()));
             }
+            "@CREATEGUILD" | "@REQUESTWAR" => self.guild_prompt(key, out),
             "@REFINECOLLECT" => self.collect_refine(out),
             "@REFINE" => {
                 self.handle_refine_cancel(out);

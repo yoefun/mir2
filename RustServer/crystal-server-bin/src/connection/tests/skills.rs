@@ -312,7 +312,7 @@ fn toggle(spell: u8, state: i8) -> RawPacket {
     .encode()
     .unwrap()
 }
-fn swing(spell: u8) -> RawPacket {
+pub(super) fn swing(spell: u8) -> RawPacket {
     login::CAttack {
         direction: 2,
         spell,
@@ -320,7 +320,7 @@ fn swing(spell: u8) -> RawPacket {
     .encode()
 }
 
-fn arm(h: &Setup) {
+pub(super) fn arm(h: &Setup) {
     let mut w = h.world.lock().unwrap();
     let (bag, mut eq) = w.player_items(1).unwrap();
     let mut weapon = create_fresh_user_item(h.db.get_item_info(221).unwrap(), 90000, 1);
@@ -526,7 +526,7 @@ fn lethal_strike_sends_experience_before_level_and_persists_only_remainder() {
     assert_eq!((user.level, user.experience), (41, 19));
 }
 
-fn travel(h: &Setup, p: &mut Pair, map_index: i32, x: i32, y: i32) {
+pub(super) fn travel(h: &Setup, p: &mut Pair, map_index: i32, x: i32, y: i32) {
     let events = h
         .world
         .lock()

@@ -106,10 +106,10 @@ impl CEditGuildNotice {
     pub fn decode(payload: &[u8]) -> io::Result<Self> {
         let mut c = Cursor::new(payload);
         let count = read_i32_le(&mut c)?;
-        if count < 0 {
+        if !(0..=200).contains(&count) || count as usize > payload.len().saturating_sub(4) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "negative line count in CEditGuildNotice",
+                "invalid line count in CEditGuildNotice",
             ));
         }
 

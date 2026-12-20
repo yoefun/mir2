@@ -116,3 +116,13 @@ PK	和平模式、非法模式与安全区	connection::tests::skills::duel::peac
 挖矿	同一墙格共享矿量与再生冷却	connection::tests::skills::mining::prospectors_share_the_same_wall_and_empty_spots_regenerate_only_after_deadline
 协议	采集及采集完毕的包号和字节顺序	user::scene_object::harvest_packets_match_shared_object_location_layout
 挖矿	空槽、纯度区间与溢出上限	world::mining::tests::ore_ranges_preserve_empty_slots_exclusive_purity_and_saturate_large_bonuses
+行会	敌对模式在宣战后生效且安全区与战时击杀判定正确	connection::tests::guild::enemy_mode_requires_declared_war_obeys_safe_zones_and_never_charges_pk_for_wartime_kills
+行会	建会和捐献写入失败回滚材料、名单与金币	connection::tests::guild::failed_guild_creation_or_donation_preserves_members_funds_and_items
+行会	资金权限、安全区与收支守恒	connection::tests::guild::guild_funds_are_private_balanced_and_limited_to_safe_zones
+行会	入会邀请须本人允许且应答时仍然有效	connection::tests::guild::guild_invite_requires_consent_unexpired_offer_and_current_recruit_rights
+行会	名册、职务权限、公告、聊天隔离与离线移除	connection::tests::guild::guild_roster_permissions_private_chat_and_offline_removal_survive_reconnect
+行会	双向宣战、费用、时限、重登和名字颜色	connection::tests::guild::guild_war_is_bilateral_paid_once_and_never_implicit_between_different_guilds
+行会	旧存档重建名单并保留账号内角色编号与行会编号	connection::tests::guild::legacy_guild_rebuilds_roster_from_membership_without_changing_character_or_guild_id
+行会	皇宫建会的等级、对话、号角、扣费和解散	connection::tests::guild::palace_requires_dialog_level_horn_and_gold_then_charges_exactly_once
+协议	行会职务、成员姓名、编号、时间与在线标记字节顺序	guild::roster::guild_roster_has_dotnet_string_id_time_and_presence_in_order
+界面	中文建会确认和会费权限	tests::guild_panel_commits_chinese_text_before_confirmation_and_checks_treasury_permissions

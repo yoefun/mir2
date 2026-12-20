@@ -49,6 +49,7 @@ pub enum Action {
     PetMode(u8),
     SwitchGroup,
     GuildNotice,
+    Guild(GuildAction),
     Invite(String),
     Kick(String),
     Reply(bool),
@@ -66,7 +67,7 @@ pub enum Action {
     ChooseReward(i32, usize),
 }
 
-fn invalid(reason: &str) -> io::Error {
+pub(super) fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
@@ -588,6 +589,7 @@ impl Play {
                 allow_group: !self.social.allow_group,
             }
             .encode()?,
+            Guild(action) => self.guild_packet(action)?,
             GuildNotice => {
                 crystal_shared_proto::guild::CRequestGuildInfo { info_type: 0 }.encode()?
             }

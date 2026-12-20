@@ -38,7 +38,7 @@ impl Default for GuildSettings {
             exp_rate: 0.01,
             points_per_level: 0,
             war_time: 180,
-            war_cost: 3000,
+            war_cost: 30_000,
             newbie_guild_buff_enabled: true,
             newbie_guild_exp_buff: 5,
             exp_by_level: Vec::new(),
@@ -48,9 +48,8 @@ impl Default for GuildSettings {
     }
 }
 
-pub static GUILD_SETTINGS: Lazy<GuildSettings> = Lazy::new(|| {
-    load_guild_settings(Path::new("./Configs/GuildSettings.ini"))
-});
+pub static GUILD_SETTINGS: Lazy<GuildSettings> =
+    Lazy::new(|| load_guild_settings(Path::new("./Configs/GuildSettings.ini")));
 
 pub fn guild_settings() -> &'static GuildSettings {
     &GUILD_SETTINGS
@@ -58,10 +57,7 @@ pub fn guild_settings() -> &'static GuildSettings {
 
 pub fn guild_max_experience_for_level(level: u8) -> i64 {
     let s = guild_settings();
-    s.exp_by_level
-        .get(level as usize)
-        .copied()
-        .unwrap_or(0)
+    s.exp_by_level.get(level as usize).copied().unwrap_or(0)
 }
 
 pub fn guild_member_cap_for_level(level: u8) -> i32 {
@@ -78,23 +74,14 @@ fn load_guild_settings(path: &Path) -> GuildSettings {
     let text = match content::read_to_string(path) {
         Ok(t) => t,
         Err(_) => {
-            // Mirror C# behaviour when GuildSettings.ini is missing: provide
-            // default guild creation cost (1,000,000 gold + 1 WoomaHorn).
-            cfg.creation_cost.push(GuildCreationCost {
-                item_name: String::new(),
-                amount: 1_000_000,
-            });
-            cfg.creation_cost.push(GuildCreationCost {
-                item_name: "WoomaHorn".to_string(),
-                amount: 1,
-            });
+            cfg.creation_cost = default_creation_cost();
             return cfg;
         }
     };
 
     let mut current_section: Option<String> = None;
 
-    for raw_line in text.lines() {
+    for raw_line in text.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -119,50 +106,45 @@ fn load_guild_settings(path: &Path) -> GuildSettings {
 
         if let Some(section) = &current_section {
             match section.as_str() {
-                "Guilds" => {
-                    match key {
-                        "MinimumLevel" => {
-                            if let Ok(v) = value.parse::<u8>() {
-                                cfg.required_level = v;
-                            }
+                "Guilds" => match key {
+                    "MinimumLevel" => {
+                        if let Ok(v) = value.parse::<u8>() {
+                            cfg.required_level = v;
                         }
-                        "ExpRate" => {
-                            if let Ok(v) = value.parse::<f32>() {
-                                cfg.exp_rate = v;
-                            }
-                        }
-                        "PointPerLevel" => {
-                            if let Ok(v) = value.parse::<u8>() {
-                                cfg.points_per_level = v;
-                            }
-                        }
-                        "WarTime" => {
-                            if let Ok(v) = value.parse::<i64>() {
-                                cfg.war_time = v;
-                            }
-                        }
-                        "WarCost" => {
-                            if let Ok(v) = value.parse::<u32>() {
-                                cfg.war_cost = v;
-                            }
-                        }
-                        "NewbieGuildBuffEnabled" => {
-                            cfg.newbie_guild_buff_enabled = matches!(
-                                value,
-                                "True" | "true" | "1"
-                            );
-                        }
-                        "NewbieGuildExpBuff" => {
-                            if let Ok(v) = value.parse::<i32>() {
-                                cfg.newbie_guild_exp_buff = v;
-                            }
-                        }
-                        _ => {}
                     }
-                }
+                    "ExpRate" => {
+                        if let Ok(v) = value.parse::<f32>() {
+                            cfg.exp_rate = v;
+                        }
+                    }
+                    "PointPerLevel" => {
+                        if let Ok(v) = value.parse::<u8>() {
+                            cfg.points_per_level = v;
+                        }
+                    }
+                    "WarTime" => {
+                        if let Ok(v) = value.parse::<i64>() {
+                            cfg.war_time = v;
+                        }
+                    }
+                    "WarCost" => {
+                        if let Ok(v) = value.parse::<u32>() {
+                            cfg.war_cost = v;
+                        }
+                    }
+                    "NewbieGuildBuffEnabled" => {
+                        cfg.newbie_guild_buff_enabled = matches!(value, "True" | "true" | "1");
+                    }
+                    "NewbieGuildExpBuff" => {
+                        if let Ok(v) = value.parse::<i32>() {
+                            cfg.newbie_guild_exp_buff = v;
+                        }
+                    }
+                    _ => {}
+                },
                 "Exp" => {
                     if let Some(idx_str) = key.strip_prefix("Level-") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
+                        if let Ok(idx) = idx_str.parse::<u8>().map(usize::from) {
                             ensure_len_i64(&mut cfg.exp_by_level, idx + 1);
                             if let Ok(v) = value.parse::<i64>() {
                                 cfg.exp_by_level[idx] = v;
@@ -172,7 +154,7 @@ fn load_guild_settings(path: &Path) -> GuildSettings {
                 }
                 "Cap" => {
                     if let Some(idx_str) = key.strip_prefix("Level-") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
+                        if let Ok(idx) = idx_str.parse::<u8>().map(usize::from) {
                             ensure_len_i32(&mut cfg.member_cap_by_level, idx + 1);
                             if let Ok(v) = value.parse::<i32>() {
                                 cfg.member_cap_by_level[idx] = v;
@@ -182,7 +164,10 @@ fn load_guild_settings(path: &Path) -> GuildSettings {
                 }
                 _ if section.starts_with("Required-") => {
                     // Required-X sections: ItemName / Amount.
-                    let idx = section["Required-".len()..].parse::<usize>().unwrap_or(0);
+                    let Ok(idx) = section["Required-".len()..].parse::<u8>().map(usize::from)
+                    else {
+                        continue;
+                    };
                     ensure_len_cost(&mut cfg.creation_cost, idx + 1);
                     let cost = &mut cfg.creation_cost[idx];
                     match key {
@@ -205,7 +190,23 @@ fn load_guild_settings(path: &Path) -> GuildSettings {
         }
     }
 
+    if !cfg.creation_cost.iter().any(|item| item.amount > 0) {
+        cfg.creation_cost = default_creation_cost();
+    }
     cfg
+}
+
+fn default_creation_cost() -> Vec<GuildCreationCost> {
+    vec![
+        GuildCreationCost {
+            item_name: String::new(),
+            amount: 1_000_000,
+        },
+        GuildCreationCost {
+            item_name: "WoomaHorn".to_string(),
+            amount: 1,
+        },
+    ]
 }
 
 fn ensure_len_i64(v: &mut Vec<i64>, len: usize) {

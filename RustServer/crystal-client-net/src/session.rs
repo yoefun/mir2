@@ -281,7 +281,7 @@ impl Session {
                 self.pending = None;
             }
             (Phase::Select, Id::DeleteCharacter) => {
-                self.status = "角色删除失败".into();
+                self.status = "角色删除失败，行会成员请先退会".into();
                 self.pending = None;
             }
             (Phase::Select, Id::StartGame) if self.pending == Some(Request::Enter) => {

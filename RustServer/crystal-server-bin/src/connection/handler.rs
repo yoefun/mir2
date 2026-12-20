@@ -9,7 +9,6 @@ use crystal_shared_proto::guild::{
     CGuildInvite,
     CGuildNameReturn,
     CGuildStorageGoldChange,
-    CGuildStorageItemChange,
 };
 use crystal_shared_proto::item::{CDropItem, CStoreItem, CTakeBackItem, CSplitItem, CMergeItem, CDropGold, CRemoveSlotItem, CBuyItemBack, CEquipSlotItem, CCombineItem};
 use crystal_shared_proto::npc::{CBuyItem, CCraftItem, CDepositTradeItem, CRetrieveTradeItem, CRepairItem, CSRepairItem, CDepositRefineItem, CRetrieveRefineItem, CRefineItem, CCheckRefine, CReplaceWedRing};
@@ -773,20 +772,8 @@ impl ConnectionHandler for LoginConnection {
                     }
                 }
             }
-            ClientPacketId::GuildStorageItemChange => {
-                match CGuildStorageItemChange::decode(&packet.payload) {
-                    Ok(msg) => {
-                        self.handle_guild_storage_item_change(msg, &mut out);
-                    }
-                    Err(e) => {
-                        tracing::debug!(
-                            "Failed to decode CGuildStorageItemChange from session_id={} err={:?}",
-                            self.session_id,
-                            e,
-                        );
-                    }
-                }
-            }
+            // 经典版仅保留用于宣战的会费，屏蔽扩展行会物品仓库。
+            ClientPacketId::GuildStorageItemChange => {}
             ClientPacketId::GuildWarReturn => {
                 if let Ok(msg) = CGuildWarReturn::decode(&packet.payload) {
                     self.handle_guild_war_return(msg, &mut out);

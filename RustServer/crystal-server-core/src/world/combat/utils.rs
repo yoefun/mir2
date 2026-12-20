@@ -82,16 +82,7 @@ impl<P: WorldProvider> World<P> {
                     attacker.guild_name != target.guild_name
                 }
             }
-            AttackMode::EnemyGuild => {
-                // C#: EnemyGuild => MyGuild != null && MyGuild.IsEnemy(attacker.MyGuild)
-                // Until full guild war state is implemented, approximate this
-                // as: both have non-empty, different guild names.
-                if target.guild_name.is_empty() || attacker.guild_name.is_empty() {
-                    false
-                } else {
-                    attacker.guild_name != target.guild_name
-                }
-            }
+            AttackMode::EnemyGuild => self.guilds_at_war(&attacker.guild_name, &target.guild_name),
             AttackMode::RedBrown => {
                 // C#: RedBrown => PKPoints >= 200 || Envir.Time < BrownTime
                 target.pk_points >= 200 || self.time_ms < target.brown_time_ms
@@ -191,15 +182,7 @@ impl<P: WorldProvider> World<P> {
                     owner.guild_name != attacker.guild_name
                 }
             }
-            AttackMode::EnemyGuild => {
-                // C#: EnemyGuild => master.MyGuild != null && attacker.MyGuild != null && master.MyGuild.IsEnemy(attacker.MyGuild)
-                // Approximate as: both have non-empty, different guild names.
-                if owner.guild_name.is_empty() || attacker.guild_name.is_empty() {
-                    false
-                } else {
-                    owner.guild_name != attacker.guild_name
-                }
-            }
+            AttackMode::EnemyGuild => self.guilds_at_war(&attacker.guild_name, &owner.guild_name),
             AttackMode::RedBrown => {
                 // C#: RedBrown => Master.PKPoints >= 200 || Envir.Time < Master.BrownTime
                 owner.pk_points >= 200 || self.time_ms < owner.brown_time_ms

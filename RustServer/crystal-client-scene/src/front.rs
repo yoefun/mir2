@@ -35,6 +35,8 @@ pub(crate) enum Field {
     Chat,
     Contact,
     Amount,
+    Guild,
+    Bulletin,
 }
 impl Field {
     pub fn mask(self) -> bool {
@@ -46,7 +48,8 @@ impl Field {
 pub(crate) struct Front {
     pub mode: Mode,
     pub focus: Option<Field>,
-    fields: [TextInput; 8],
+    fields: [TextInput; 10],
+    pub guild: super::dialogs::guild::GuildView,
     pub class: u8,
     pub gender: u8,
     pub panel: Option<Panel>,
@@ -73,13 +76,14 @@ impl Default for Front {
         Self {
             mode: Mode::Login,
             focus: Some(Field::Account),
+            guild: default(),
             fields: std::array::from_fn(|i| TextInput {
-                max_length: Some(if i == 5 {
-                    80
-                } else if i == 7 {
-                    10
-                } else {
-                    15
+                max_length: Some(match i {
+                    n if n == Field::Chat as usize => 80,
+                    n if n == Field::Amount as usize => 10,
+                    n if n == Field::Guild as usize => 20,
+                    n if n == Field::Bulletin as usize => 28,
+                    _ => 15,
                 }),
                 ..default()
             }),
@@ -142,6 +146,12 @@ impl Front {
         self.replace(Field::Name, "");
     }
     pub fn close_panels(&mut self) {
+        if self.panel == Some(Panel::Guild) {
+            self.guild = default();
+            self.replace(Field::Guild, "");
+            self.replace(Field::Bulletin, "");
+            self.replace(Field::Amount, "");
+        }
         self.panel = None;
         self.page = 0;
         self.slot = None;
@@ -209,6 +219,7 @@ pub(crate) enum Click {
     History,
     Cast(u8),
     Harvest,
+    Guild(super::dialogs::guild::Command),
     Play(Action),
 }
 
@@ -220,7 +231,10 @@ pub(crate) fn text_input(
     mut window: Query<&mut Window, With<PrimaryWindow>>,
 ) {
     let focus = front.focus;
-    let allow_ime = matches!(focus, Some(Field::Name | Field::Chat | Field::Contact));
+    let allow_ime = matches!(
+        focus,
+        Some(Field::Name | Field::Chat | Field::Contact | Field::Guild | Field::Bulletin)
+    );
     if let Ok(mut win) = window.get_single_mut() {
         if win.ime_enabled != allow_ime {
             win.ime_enabled = allow_ime;
@@ -229,6 +243,7 @@ pub(crate) fn text_input(
             let pos = match focus {
                 Some(Field::Chat) => Vec2::new(235., 728.),
                 Some(Field::Contact) => Vec2::new(676., 215.),
+                Some(Field::Guild | Field::Bulletin) => Vec2::new(423., 478.),
                 _ => Vec2::new(625., 320.),
             };
             if win.ime_position != pos {
@@ -236,7 +251,9 @@ pub(crate) fn text_input(
             }
         }
     }
-    front.ime_commit = false;
+    if front.ime_commit {
+        front.ime_commit = false;
+    }
     let Some(field) = focus else {
         keys.clear();
         ime.clear();

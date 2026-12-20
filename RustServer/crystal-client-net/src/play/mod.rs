@@ -1,5 +1,7 @@
 //! 会话内的权威快照和动作计划。头部坐标为地图格，渲染层自行插值。
 mod actions;
+mod guild;
+pub use guild::{GuildAction, GuildPrompt};
 mod items;
 mod objects;
 mod quests;
@@ -111,6 +113,7 @@ pub enum ObjectKind {
 
 #[derive(Debug)]
 pub struct Actor {
+    pub guild_name: String,
     pub name_colour_argb: i32,
     pub kind: ObjectKind,
     pub name: String,
@@ -202,6 +205,7 @@ impl Play {
         self.expected = None;
         self.next_move = 0;
         self.nearby.clear();
+        self.social.guild_prompt = None;
         self.effects.clear();
         self.casts.clear();
         self.target = None;
@@ -426,6 +430,7 @@ impl Play {
             _ if self.apply_object(id, b, now)? => return Ok(()),
             _ if self.apply_items(id, b)? => (),
             _ if self.apply_social(id, b)? => (),
+            _ if self.apply_guild(id, b)? => (),
             _ if self.apply_quests(id, b)? => (),
             _ => return Ok(()),
         }

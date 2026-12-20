@@ -371,6 +371,11 @@ pub trait AccountStore: Send + Sync {
 
     fn save_guild(&self, guild: &GuildInfo) -> Result<(), StoreError>;
 
+    /// 行会、成员映射和本次发生收支的角色必须一起写入。
+    fn save_guild_state(&self,_guild:&GuildInfo,_assets:Option<&CharacterAssets>,_members:bool)->Result<(),StoreError>{
+        Err(io::Error::new(io::ErrorKind::Unsupported,"存储不支持行会事务").into())
+    }
+
     fn delete_guild(&self, id: i32) -> Result<(), StoreError>;
 
     /// Look up a character by exact name, returning (account_id, idx) if

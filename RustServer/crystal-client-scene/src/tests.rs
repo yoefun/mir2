@@ -206,3 +206,96 @@ fn full_scene_schedule_disposes_scoped_entities_and_keeps_idle_nodes_stable() {
     assert!(bases.iter().all(|&e| world.get_entity(e).is_none()));
     assert_eq!(world.query::<&Camera2d>().iter(world).count(), 1);
 }
+
+#[test]
+fn guild_panel_commits_chinese_text_before_confirmation_and_checks_treasury_permissions() {
+    use crate::dialogs::guild::{Command, Tab};
+    use crystal_client_net::play::{Action, GuildAction, GuildPrompt};
+    use crystal_shared_proto::guild::SGuildStatus;
+    let mut app = app();
+    login_role(&mut app);
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.phase = Phase::Playing;
+    link.session.play.user = Some(hero());
+    link.session.play.social.guild_prompt = Some(GuildPrompt::Create);
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let mut front = world.resource_mut::<Front>();
+    front.show(Panel::Guild);
+    front.focus = Some(Field::Guild);
+    let window = world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world);
+    world.send_event(Ime::Commit {
+        window,
+        value: "比奇同盟".into(),
+    });
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Enter);
+    app.update();
+    let front = app.world().resource::<Front>();
+    assert_eq!(front.value(Field::Guild), "比奇同盟");
+    assert!(front.guild.confirm.is_none());
+    assert_eq!(front.focus, Some(Field::Guild));
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset(KeyCode::Enter);
+    click(&mut app, Click::Guild(Command::Answer));
+    assert!(matches!(&app.world().resource::<Front>().guild.confirm,
+        Some((_,Action::Guild(GuildAction::Answer(GuildPrompt::Create,name)))) if name=="比奇同盟"));
+    click(&mut app, Click::Guild(Command::Back));
+    assert!(app.world().resource::<Front>().guild.confirm.is_none());
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.play.social.guild_prompt = None;
+    link.session.play.social.guild = Some(SGuildStatus {
+        guild_name: "比奇同盟".into(),
+        guild_rank_name: "成员".into(),
+        level: 0,
+        experience: 0,
+        max_experience: 0,
+        gold: 100,
+        spare_points: 0,
+        member_count: 2,
+        max_members: 5,
+        voting: false,
+        item_count: 0,
+        buff_count: 0,
+        my_options: 0,
+        my_rank_id: 1,
+    });
+    click(&mut app, Click::Guild(Command::Tab(Tab::Funds)));
+    let pay_buttons = |app: &mut App| {
+        let world = app.world_mut();
+        world
+            .query::<&Click>()
+            .iter(world)
+            .filter_map(|c| match c {
+                Click::Guild(Command::Pay(deposit)) => Some(*deposit),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pay_buttons(&mut app), [true]);
+    let mut link = app.world_mut().resource_mut::<Link>();
+    link.session.play.social.guild.as_mut().unwrap().my_rank_id = 0;
+    link.session.play.revision += 1;
+    app.update();
+    let buttons = pay_buttons(&mut app);
+    assert_eq!(buttons.len(), 2);
+    assert!(buttons.contains(&false));
+    click(&mut app, Click::Guild(Command::Pay(false)));
+    assert!(app.world().resource::<Front>().guild.confirm.is_none());
+    app.world_mut()
+        .resource_mut::<Front>()
+        .replace(Field::Amount, "88");
+    click(&mut app, Click::Guild(Command::Pay(false)));
+    assert!(matches!(
+        app.world().resource::<Front>().guild.confirm,
+        Some((_, Action::Guild(GuildAction::Withdraw(88))))
+    ));
+    click(&mut app, Click::Close);
+    assert!(app.world().resource::<Front>().guild.confirm.is_none());
+    assert_eq!(app.world().resource::<Front>().value(Field::Amount), "");
+}

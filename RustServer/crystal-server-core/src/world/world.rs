@@ -569,6 +569,7 @@ pub enum WorldEvent {
         buff_type: u8, // BuffType as u8
         paused: bool,
     },
+    GuildWarEnded { first: String, second: String },
     /// A free-form system message destined for a specific player session,
     /// typically used for errors or feedback from world-side social logic
     /// such as the party system.
@@ -2325,7 +2326,12 @@ impl<P: WorldProvider> World<P> {
         Some(info.clone())
     }
 
-    pub fn init_guilds_from_db(&mut self, guilds: Vec<GuildInfo>) {
+    pub fn init_guilds_from_db(&mut self, mut guilds: Vec<GuildInfo>) {
+        // 时间戳使用实际截止日期，停服期间结束的战争无需在登录后再次通知。
+        let now = self.started_at_ms.saturating_add(self.time_ms);
+        for guild in &mut guilds {
+            guild.wars.retain(|_, end| *end > now);
+        }
         self.guilds = GuildManager::from_guilds(guilds);
     }
 

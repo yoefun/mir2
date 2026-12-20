@@ -12,7 +12,9 @@ bichonprovince/bichonwall/solider|The empty lot across the bridge is the site
 @MAIN-1|过了桥就是比奇城。|进城请收好兵器，莫要扰了百姓。
 
 bichonprovince/bichonwall/administrator|This is the palace of Bichon wall.
-@MAIN-1|这里是比奇皇宫。行会首领可在此办理会务。|<如何建立行会/@BuildGuildExp> <行会战规则/@GuildWarExp> <申请攻城/@RequestCastleWar>
+@CREATEGUILD|建立行会需要沃玛号角和一百万金币。请确认行会名称。|<返回/@Main>
+@REQUESTWAR|宣战需从行会扣除 <$GUILDWARFEE> 金币，持续 <$GUILDWARTIME> 分钟。|<返回/@Main>
+@MAIN-1|这里是比奇皇宫。|<申请建会/@CreateGuild> <行会宣战/@RequestWar>|<如何建立行会/@BuildGuildExp> <行会战规则/@GuildWarExp> <申请攻城/@RequestCastleWar>
 @BUILDGUILDEXP|建立行会需要一枚沃玛号角和一百万金币。|沃玛教主藏身于沃玛寺庙深处。|<返回/@Main>
 @GUILDWAREXP|行会战由会长发起。|交战期间，在安全区外击败敌对行会成员不增加红名值。|<返回/@Main>
 @REQUESTCASTLEWAR|申请攻打沙巴克需要祖玛头像和一百万金币。|<返回/@Main>

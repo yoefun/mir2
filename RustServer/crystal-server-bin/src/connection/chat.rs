@@ -134,6 +134,7 @@ impl LoginConnection {
         if trimmed.is_empty() || super::classic::blocked_command(trimmed) {
             return;
         }
+        if self.guild_chat_command(trimmed,out) { return; }
         let mut rendered = trimmed.to_string();
         let mut linked_user_items: Vec<crystal_shared_proto::item_types::UserItemData> = Vec::new();
 

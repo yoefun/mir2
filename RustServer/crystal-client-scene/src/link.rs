@@ -197,6 +197,10 @@ pub(crate) fn pump(mut link: ResMut<Link>, mut front: ResMut<Front>, time: Res<T
                         front.replace(Field::Name, "");
                     }
                     Some(Id::MapChanged) => front.close_panels(),
+                    Some(Id::GuildNameRequest | Id::GuildRequestWar) => {
+                        front.show(super::dialogs::Panel::Guild);
+                        front.focus = Some(Field::Guild);
+                    }
                     Some(
                         Id::NpcResponse
                         | Id::NpcGoods

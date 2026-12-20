@@ -13,6 +13,7 @@ pub mod content;
 pub mod npc_script;
 pub mod commerce;
 pub mod forge;
+pub mod guild;
 mod harvest;
 mod mining;
 pub mod consumable;

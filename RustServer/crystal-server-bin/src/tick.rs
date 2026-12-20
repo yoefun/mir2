@@ -11,6 +11,42 @@ use std::{collections::HashMap, io, sync::Mutex};
 
 type Game = World<WorldDatabase>;
 
+pub(crate) fn player_colour(w: &Game, viewer: u32, subject: u32) -> io::Result<RawPacket> {
+    let name_colour_argb = w.visible_name_colour(viewer, subject);
+    if viewer == subject {
+        SColourChanged { name_colour_argb }.encode()
+    } else {
+        SObjectColourChanged {
+            object_id: subject,
+            name_colour_argb,
+        }
+        .encode()
+    }
+}
+
+pub(crate) fn war_colours(
+    w: &Game,
+    first: &str,
+    second: &str,
+    mut send: impl FnMut(u32, io::Result<RawPacket>),
+) {
+    // 只有双方成员的相对颜色改变。旁观者继续看到红名、褐名等普通标记。
+    let mut players = w.guild_sessions(first);
+    players.extend(w.guild_sessions(second));
+    for &subject in &players {
+        let Some((map, x, y, _)) = w.player_position(subject) else {
+            continue;
+        };
+        for &viewer in &players {
+            if w.player_position(viewer).is_some_and(|(m, vx, vy, _)| {
+                map == m && (x - vx).abs().max((y - vy).abs()) <= LoginConnection::DATA_RANGE
+            }) {
+                send(viewer, player_colour(w, viewer, subject));
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Batch(HashMap<SessionId, Outbox>);
 
@@ -95,6 +131,19 @@ impl Batch {
         use WorldEvent::*;
         let near = |map, x, y| w.sessions_in_range_for_map(map, x, y, LoginConnection::DATA_RANGE);
         match event {
+            GuildWarEnded { first, second } => {
+                for (guild, enemy) in [(&first, &second), (&second, &first)] {
+                    self.many(
+                        &w.guild_sessions(guild),
+                        SChat {
+                            chat_type: 8,
+                            message: format!("与 {enemy} 的行会战已结束。"),
+                        }
+                        .encode(),
+                    );
+                }
+                war_colours(w, &first, &second, |sid, p| self.one(sid, p));
+            }
             MineStrike {
                 object_id,
                 map_index,

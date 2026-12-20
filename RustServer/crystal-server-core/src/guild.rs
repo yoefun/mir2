@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::world::Job;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GuildId(pub i32);
@@ -62,6 +62,9 @@ pub struct GuildInfo {
     pub stored_items: Vec<Option<GuildStorageItem>>,
     pub buff_list: Vec<GuildBuff>,
     pub notice: Vec<String>,
+    /// 仅发起方保存敌对行会编号和结束时刻。查询时检查双方。
+    #[serde(default)]
+    pub wars: std::collections::BTreeMap<i32, i64>,
     pub gt_rent_ticks: i64,
     pub gt_begin_ticks: i64,
     pub gt_index: i32,
@@ -83,11 +86,31 @@ impl GuildInfo {
         }
     }
 
-    /// Remove a member with the given name from this guild, searching all
-    /// ranks. Returns the rank index and removed member on success. If no
-    /// structured member entry is found, this still decrements member_count
-    /// as a best-effort to keep counts in sync for guilds managed purely via
-    /// Rust.
+    pub fn rank_of(&self, name: &str) -> Option<&GuildRank> {
+        self.ranks
+            .iter()
+            .find(|r| r.members.iter().any(|m| m.name.eq_ignore_ascii_case(name)))
+    }
+
+    pub fn ensure_ranks(&mut self) {
+        if self.ranks.is_empty() {
+            self.ranks.push(GuildRank {
+                index: 0,
+                name: "会长".into(),
+                options: 0xff,
+                members: Vec::new(),
+            });
+        }
+        if self.ranks.len() == 1 {
+            self.ranks.push(GuildRank {
+                index: 1,
+                name: "成员".into(),
+                options: 0,
+                members: Vec::new(),
+            });
+        }
+    }
+
     pub fn remove_member_by_name(&mut self, member_name: &str) -> Option<(u8, GuildMember)> {
         for rank in &mut self.ranks {
             if let Some(idx) = rank
@@ -101,19 +124,6 @@ impl GuildInfo {
             }
         }
 
-        if self.member_count > 0 {
-            self.member_count = self.member_count.saturating_sub(1);
-            let stub = GuildMember {
-                id: 0,
-                name: member_name.to_string(),
-                level: 0,
-                class: Job::Warrior,
-                last_login_ticks: 0,
-                online: false,
-            };
-            return Some((0, stub));
-        }
-
         None
     }
 }
@@ -121,6 +131,8 @@ impl GuildInfo {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct GuildManager {
     next_id: i32,
+    #[serde(default)]
+    pub(crate) next_war_end: Option<i64>,
     guilds: HashMap<GuildId, GuildInfo>,
 }
 
@@ -140,6 +152,7 @@ impl GuildManager {
 
         GuildManager {
             next_id: max_id,
+            next_war_end: map.values().flat_map(|g| g.wars.values()).copied().min(),
             guilds: map,
         }
     }
@@ -157,9 +170,23 @@ impl GuildManager {
     }
 
     pub fn create_guild(&mut self, name: String) -> &mut GuildInfo {
-        self.next_id += 1;
-        let id = GuildId(self.next_id);
-        let info = GuildInfo {
+        let info = self.draft(name).expect("行会编号已满");
+        let id = info.id;
+        self.publish(info);
+        self.guilds.get_mut(&id).unwrap()
+    }
+
+    pub(crate) fn publish(&mut self, info: GuildInfo) {
+        self.next_id = self.next_id.max(info.id.0);
+        if let Some(&end) = info.wars.values().min() {
+            self.next_war_end = Some(self.next_war_end.map_or(end, |current| current.min(end)));
+        }
+        self.guilds.insert(info.id, info);
+    }
+
+    pub(crate) fn draft(&self, name: String) -> Option<GuildInfo> {
+        let id = GuildId(self.next_id.checked_add(1)?);
+        Some(GuildInfo {
             id,
             name,
             level: 0,
@@ -176,14 +203,13 @@ impl GuildManager {
             stored_items: vec![None; 112],
             buff_list: Vec::new(),
             notice: Vec::new(),
+            wars: Default::default(),
             gt_rent_ticks: 0,
             gt_begin_ticks: 0,
             gt_index: -1,
             gt_key: 0,
             gt_price: 0,
-        };
-        self.guilds.insert(id, info);
-        self.guilds.get_mut(&id).unwrap()
+        })
     }
 
     pub fn get_guild(&self, id: GuildId) -> Option<&GuildInfo> {

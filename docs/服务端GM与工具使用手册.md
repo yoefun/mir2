@@ -8,87 +8,23 @@
 
 ### 1.1 命令生效范围
 
-- **输入位置**：游戏内普通聊天框（与 C# 版一致）。
-- **处理流程**：
-  - 文本进入 `LoginConnection::handle_chat`；
-  - 先检查长度（>255 字符直接断开连接，视为恶意包）；
-  - 然后调用 `handle_gm_chat(trimmed, out)` 尝试处理 GM 命令；
-  - 若未处理，再处理一些特殊 NPC 触发命令（如 `@ADDSTORAGE`）。
+普通聊天框的输入由 `LoginConnection::handle_chat` 进行版本筛选，再交给对应的行会、管理或聊天处理器。以下内容以 Rust 经典模式为准。
 
-### 1.2 GM 模式开关：`/gm`
+### 1.2 管理权限
 
-- **命令**：
-  - `/gm` 或 `/gm on`：开启 GM 模式；
-  - `/gm off`：关闭 GM 模式；
-- **效果**：
-  - 设置连接上的 `is_gm` 标志；
-  - 后续标记为 “GM only command.” 的命令只有在 `is_gm == true` 时才允许执行；
-- **提示**：
-  - 开启：`GM mode enabled.`
-  - 关闭：`GM mode disabled.`
+`/gm` 和 `/gm on` 不再授予权限。运行中的普通玩家无法通过聊天进入管理状态。后文列出的管理调试处理器仅在服务端已授予该权限时生效。
 
-### 1.3 扩展仓库租赁：`/addstorage` 与 `@ADDSTORAGE`
+### 1.3 扩展仓库
 
-- **命令**：
-  - 聊天输入：`/addstorage`
-  - 或由客户端界面触发：`@ADDSTORAGE`
-- **权限**：不要求 GM，只要玩家在游戏中即可。
-- **行为**：
-  - 检查当前角色是否已登录并加载了角色属性；
-  - 从账号级仓库（`AccountStorage`）加载或初始化数据；
-  - 如果首次购买，将仓库存储格从 80 扩展到 160（mir 端经典扩展仓库逻辑）；
-  - 扣除 **1,000,000 Gold**，并延长 10 天租期：
-    - 若旧租期仍有效，则在原到期时间基础上 +10 天；
-    - 否则从当前时间起 +10 天；
-  - 保存角色属性和账号仓库，并下发：
-    - `SLoseGold`（扣金币表现）；
-    - `SResizeStorage`（扩展仓库大小和到期时间）。
-- **错误提示示例**：
-  - `Not in game.`
-  - `Character stats not loaded.`
-  - `Not enough gold for expanded storage.`
-  - `Failed to load account storage.` / `Failed to save account storage.` 等。
-- **@ADDSTORAGE 映射**：
-  - `chat.rs` 中：当收到 `@ADDSTORAGE` 时，会内部调用 `handle_gm_chat("/addstorage", out)`，重用同一套逻辑。
+经典模式屏蔽 `/addstorage` 和 `@ADDSTORAGE`。基础仓库通过仓库管理员办理。
 
-### 1.4 帮会经验：`/guildexp`
+### 1.4 行会经验
 
-- **命令**：
-  - `/guildexp <amount>`
-- **权限**：GM 仅限（`is_gm == false` 时返回 `GM only command.`）。
-- **行为**：
-  - 从 `player_summaries` 中获取当前玩家所在的公会名称；
-  - 若玩家未加入公会，则提示：`You are not in a guild.`；
-  - 调用 `world.guild_gain_exp(&guild_name, base_amount)` 增加公会经验；
-  - 保存公会数据，并向公会成员广播经验增加：
-    - 未升级：`Guild X gained Y experience.`
-    - 升级：`Guild X gained Y experience and leveled up to level Z.`
+经典模式关闭行会经验和增益，`/guildexp` 不增加经验。
 
-### 1.5 创建帮会：`/createguild`
+### 1.5 创建行会
 
-- **命令**：
-  - `/createguild <GuildName>`
-- **权限**：对普通玩家开放，但有条件限制。
-- **行为 / 限制**：
-  - 名称长度：3–20 字符，否则：
-    - `Guild name must be between 3 and 20 characters.`
-  - 不能包含 `\` 字符，否则：
-    - `Guild name contains invalid characters.`
-  - 玩家不能已经在帮会中：
-    - `You are already part of a guild.`
-  - 需要达到 `GuildSettings.ini` 中配置的最低等级：
-    - `Guilds.MinimumLevel`（在 Rust 中通过 `guild_settings().required_level` 读取）；
-    - 不满足时提示：`Your level is not high enough to create a guild, required: <Level>`。
-  - 若公会名已存在：`Guild <name> already exists.`
-- **成功效果**：
-  - 在 world 中创建公会并持久化；
-  - 将当前角色加入该公会并设为 `Leader`；
-  - 下发：
-    - `SObjectGuildNameChanged`：刷新场景中该角色头顶公会名；
-    - `SGuildStatus`：给客户端公会界面使用；
-  - 系统提示：`Successfully created guild <name>`。
-
-> 备注：客户端 “创建帮会” 界面通常会先通过包 `CGuildNameReturn` 把名字提交给服务器，最终同样走到 `handle_create_guild_command`。
+`/createguild` 不再直接建会。请到比奇皇宫找管理员，选择「申请建会」并输入名称。等级、金币与材料以 `Configs/GuildSettings.ini` 为准。联机验证和操作说明见[经典版验收](经典版验收.md)。
 
 ### 1.6 角色金币调试：`/showmemoney`
 
@@ -477,9 +413,7 @@ if (args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]))
 - 启动客户端：
   - 检查物品名、怪物名、技能名、任务名等是否按预期显示中文；
   - 检查系统消息、地图名等是否正常；
-- 对于 GM 命令：
-  - 使用 `/gm` 开启 GM 模式；
-  - 测试 `/level`、`/skill`、`/guildexp`、`/kill` 等命令是否行为和预期一致。
+- 使用普通账号验证 `/gm` 无法提升权限，并确认建会和宣战须由管理员对话发起。
 
 ---
 
@@ -487,10 +421,7 @@ if (args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]))
 
 ### 4.1 GM 命令速查
 
-- `/gm` / `/gm off`：开启/关闭 GM 模式；
-- `/addstorage`：购买/续期扩展仓库（1,000,000 Gold / 10 天，账号共享）；
-- `/guildexp <amount>`：为当前所在公会增加经验（GM 仅限）；
-- `/createguild <name>`：创建新公会，受等级与名称规则限制；
+- 经典模式关闭聊天授权、扩展仓库和行会经验。按 G 打开行会面板。
 - `/showmemoney <delta>`：为当前角色增加金币（GM 仅限，测试用途）；
 - `/level <level>`：设置角色等级，自动重算 HP/MP 和经验（GM 仅限）；
 - `/skill`：为当前职业学习所有职业技能（GM 仅限）；

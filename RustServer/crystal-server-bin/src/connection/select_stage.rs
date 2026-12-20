@@ -221,22 +221,12 @@ impl LoginConnection {
                 out.push(Self::encode_raw(SStartGame { result: 0, resolution: 0 }.encode().unwrap()));
                 return;
             };
-            let (guild_name, guild_rank_name) = if let Some(ref account_id) = self.account_id {
-                if let Ok(Some((name, rank_idx))) =
-                    self.store.load_character_guild(account_id, ch.index)
-                {
-                    let rank = if rank_idx == 0 {
-                        "Leader".to_string()
-                    } else {
-                        "Member".to_string()
-                    };
-                    (name, rank)
-                } else {
-                    (String::new(), String::new())
-                }
-            } else {
-                (String::new(), String::new())
-            };
+            // 旧库中的 rank_index 可能早于职务调整，按世界中的最新名单恢复显示。
+            let (guild_name, guild_rank_name) = self.account_id.as_ref()
+                .and_then(|account| self.store.load_character_guild(account, ch.index).ok().flatten())
+                .and_then(|(name, _)| self.world.lock().unwrap().get_guild_info_by_name(&name))
+                .and_then(|g| g.rank_of(&ch.name).map(|rank| (g.name.clone(), rank.name.clone())))
+                .unwrap_or_default();
 
             let pk_points=stats_opt.as_ref().map_or(0,|s|s.pk_points.max(0));
             let name_colour_argb=world::player::name_colour(pk_points,false);
@@ -520,7 +510,7 @@ impl LoginConnection {
                 object_id: self.session_id,
                 real_id: ch.index as u32,
                 name: ch.name,
-                guild_name,
+                guild_name: guild_name.clone(),
                 guild_rank: guild_rank_name,
                 name_colour_argb,
                 class: ch.class,
@@ -551,6 +541,8 @@ impl LoginConnection {
             if let Ok(raw) = user.encode() {
                 out.push(Self::encode_raw(raw));
             }
+
+            self.guild_presence(&guild_name, true, out);
 
             if !map_info_core.no_teleport {
                 let tele_out = SObjectTeleportOut {

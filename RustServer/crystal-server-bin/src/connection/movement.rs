@@ -638,7 +638,8 @@ impl LoginConnection {
                     }
                 }
                 world::WorldEvent::ObjectLocation { .. } => {}
-                world::WorldEvent::MineStrike{..}|world::WorldEvent::ObjectHarvest{..}
+                world::WorldEvent::GuildWarEnded{..}
+                |world::WorldEvent::MineStrike{..}|world::WorldEvent::ObjectHarvest{..}
                 |world::WorldEvent::Poisoned{..}|world::WorldEvent::ObjectPoisoned{..}
                 |world::WorldEvent::PlayerPushed{..}|world::WorldEvent::ObjectPushed{..}
                 |world::WorldEvent::ObjectStruck{..}|world::WorldEvent::PlayerDied{..}
@@ -675,38 +676,7 @@ impl LoginConnection {
                             }
                         }
 
-                        // Mirror C# PlayerObject.GainExp guild experience
-                        // behaviour: whenever a player gains experience and
-                        // is in a non-newbie guild, award guild experience as
-                        // well. The effective guild gain (after
-                        // GuildSettings.ExpRate) is computed by
-                        // World::guild_gain_exp, and we broadcast
-                        // SGuildExpGain so all online members see the
-                        // progress.
-                        let guild_name = {
-                            let map = self.player_summaries.lock().unwrap();
-                            map.get(&self.session_id)
-                                .map(|v| v.guild_name.clone())
-                                .unwrap_or_default()
-                        };
-
-                        if !guild_name.is_empty() {
-                            let newbie_name = &setup_config().game.newbie_guild;
-                            if !guild_name.eq_ignore_ascii_case(newbie_name) {
-                                let outcome_opt = {
-                                    let mut world = self.world.lock().unwrap();
-                                    world.guild_gain_exp(&guild_name, amount)
-                                };
-
-                                if let Some(outcome) = outcome_opt {
-                                    let _ = self.store.save_guild(&outcome.guild);
-                                    self.broadcast_guild_exp_gain(&guild_name, outcome.exp_gained);
-                                    if outcome.leveled {
-                                        self.broadcast_guild_status_for_guild(&outcome.guild);
-                                    }
-                                }
-                            }
-                        }
+                        // 1.76 不累加后续版本的行会经验和强化点。
                     }
                 }
                 world::WorldEvent::PlayerLevelChanged {
@@ -1188,12 +1158,14 @@ impl LoginConnection {
                         changed
                     });
                     if changed{
-                        use crystal_shared_proto::scene::{SColourChanged,SObjectColourChanged};
-                        if let Ok(raw)=(SColourChanged{name_colour_argb}).encode(){
-                            out.push(Self::encode_raw(raw));
-                        }
-                        if let Ok(raw)=(SObjectColourChanged{object_id:session_id,name_colour_argb}).encode(){
-                            self.enqueue_for_viewers(self.current_map_index,self.current_x,self.current_y,Self::encode_raw(raw));
+                        let world=self.world.lock().unwrap();
+                        let viewers=world.sessions_in_range_for_map(self.current_map_index,self.current_x,self.current_y,Self::DATA_RANGE);
+                        let mut boxes=self.outboxes.lock().unwrap();
+                        for sid in viewers {
+                            if let Ok(raw)=crate::tick::player_colour(&world,sid,session_id){
+                                if sid==self.session_id{out.push(Self::encode_raw(raw));}
+                                else{boxes.entry(sid).or_default().push(Self::encode_raw(raw));}
+                            }
                         }
                     }
                 }

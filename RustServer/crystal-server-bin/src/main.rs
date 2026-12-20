@@ -481,9 +481,9 @@ async fn main() -> io::Result<()> {
     // design of the original C# server. After construction, load any persisted
     // guild definitions from the account store so that guilds survive restarts.
     let mut world = world::World::new((*world_db).clone(), world_config.clone());
-    if let Ok(guilds) = store.load_all_guilds() {
-        world.init_guilds_from_db(guilds);
-    }
+    let guilds = store.load_all_guilds()
+        .map_err(|e| io::Error::other(format!("加载行会存档失败，已停止启动以避免覆盖原有行会。{e:?}")))?;
+    world.init_guilds_from_db(guilds);
     let world = Arc::new(Mutex::new(world));
 
     // Per-session outbound packet queues, shared by connection handlers and

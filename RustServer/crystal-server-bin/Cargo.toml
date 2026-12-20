@@ -22,5 +22,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rand = "0.8"
 
 [dev-dependencies]
+rusqlite = { version = "0.31", features = ["bundled"] }
 crystal-client-net = { path = "../crystal-client-net" }
 tempfile = "3"

@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use crystal_shared_proto::{
-    guild::{SGuildInvite, SGuildNoticeChange, SGuildStatus},
+    guild::{Rank, SGuildStatus},
     io::{read_bool, read_i32_le, read_string},
     social::*,
 };
@@ -27,6 +27,8 @@ pub struct Friend {
 #[derive(Default)]
 pub struct Social {
     pub guild: Option<SGuildStatus>,
+    pub guild_prompt: Option<GuildPrompt>,
+    pub ranks: Vec<Rank>,
     pub notice: Vec<String>,
     pub allow_group: bool,
     pub group: Vec<String>,
@@ -48,18 +50,6 @@ pub struct Social {
 impl Play {
     pub(super) fn apply_social(&mut self, id: Id, b: &[u8]) -> io::Result<bool> {
         match id {
-            Id::GuildInvite => {
-                self.social.invite = Some(Invitation::Guild(SGuildInvite::decode(b)?.name))
-            }
-            Id::GuildStatus => {
-                let guild = SGuildStatus::decode(b)?;
-                if let Some(me) = &mut self.user {
-                    me.guild_name = guild.guild_name.clone();
-                    me.guild_rank = guild.guild_rank_name.clone();
-                }
-                self.social.guild = Some(guild);
-            }
-            Id::GuildNoticeChange => self.social.notice = SGuildNoticeChange::decode(b)?.notice,
             Id::SwitchGroup => self.social.allow_group = SSwitchGroup::decode(b)?.allow_group,
             Id::GroupInvite => {
                 self.social.invite = Some(Invitation::Group(SGroupInvite::decode(b)?.name))

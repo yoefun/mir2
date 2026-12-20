@@ -160,6 +160,7 @@ impl<P: WorldProvider> World<P> {
         self.update_respawn_tick_counter(now_ms);
 
         let mut events: Vec<WorldEvent> = Vec::new();
+        self.expire_guild_wars(&mut events);
 
         // Process expired map items: remove items that have exceeded their
         // expire_time_ms, mirroring C# ItemObject.Process() behavior.

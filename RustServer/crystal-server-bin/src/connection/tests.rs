@@ -16,6 +16,7 @@ use crystal_shared_proto::{
 use std::{fs, path::Path, time::Duration};
 use tempfile::TempDir;
 mod consumables;
+mod guild;
 mod mine;
 mod npc;
 mod quests;

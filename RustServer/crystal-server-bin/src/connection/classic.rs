@@ -30,7 +30,8 @@ impl Stage {
             | RepairItem | BuyItemBack | SRepairItem | MagicKey | Magic | SwitchGroup
             | AddMember | DellMember | GroupInvite | TownRevive | SpellToggle | RequestUserName
             | RequestChatItem | EditGuildMember | EditGuildNotice | GuildInvite
-            | GuildNameReturn | RequestGuildInfo | GuildWarReturn | TradeRequest | TradeReply
+            | GuildNameReturn | RequestGuildInfo | GuildWarReturn | GuildStorageGoldChange
+            | TradeRequest | TradeReply
             | TradeGold | TradeConfirm | TradeCancel | AcceptQuest | FinishQuest | AbandonQuest
             | AddFriend | RemoveFriend | RefreshFriends | AddMemo | NPCConfirmInput | Opendoor => {
                 self == Self::InGame
@@ -82,7 +83,6 @@ impl Stage {
             | GuildBuffUpdate
             | GuildTerritoryPage
             | PurchaseGuildTerritory
-            | GuildStorageGoldChange
             | GuildStorageItemChange
             | ShareQuest
             | GetRanking

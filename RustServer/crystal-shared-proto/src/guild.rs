@@ -10,6 +10,8 @@ use crate::login::ServerPacketId;
 use crate::packet::RawPacket;
 
 mod client;
+mod roster;
+pub use roster::{Rank,Member};
 pub use client::*;
 
 #[derive(Clone, Debug)]
@@ -53,10 +55,10 @@ impl SGuildNoticeChange {
             });
         }
         let count = update;
-        if count < 0 {
+        if count > 200 || count as usize > payload.len().saturating_sub(4) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "negative GuildNoticeChange notice count",
+                "invalid GuildNoticeChange notice count",
             ));
         }
         let mut notice = Vec::with_capacity(count as usize);
