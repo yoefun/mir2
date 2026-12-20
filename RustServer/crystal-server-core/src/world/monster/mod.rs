@@ -118,6 +118,7 @@ pub struct MonsterInstance {
     /// time passes, the monster remains in the monsters list but is skipped
     /// by AI and treated as non-blocking.
     pub dead_until_ms: i64,
+    pub tame_until_ms: i64,
     /// Active poisons applied to this monster, mirroring the legacy
     /// MonsterObject.PoisonList on the C# side. These are processed by the
     /// monster_runtime poison tick logic.

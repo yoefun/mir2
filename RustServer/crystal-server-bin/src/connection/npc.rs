@@ -7,11 +7,12 @@ use crystal_server_core::account::AccountStorage;
 use crystal_server_core::world;
 use crystal_server_core::world::WorldProvider;
 use crystal_shared_proto::io::{write_bool, write_f32_le, write_i32_le};
-use crystal_shared_proto::item::{SNewItemInfo, SUserStorage, SCraftItem};
+use crystal_shared_proto::item::{SNewItemInfo, SUserStorage, SCraftItem, SRepairItem};
 
 use crystal_shared_proto::item_types::{AwakeData, ItemInfoData, StatsMap, UserItemData};
 use crystal_shared_proto::login::{CCallNPC, SDisconnect};
 use crystal_shared_proto::npc::{SNpcGoods, SNpcSell, SNpcStorage, SNpcRepair, SNpcsRepair, SRoll, CCraftItem, CRepairItem, CSRepairItem, CDepositRefineItem, CRetrieveRefineItem, CRefineCancel, CRefineItem, CCheckRefine, CReplaceWedRing};
+
 use crystal_shared_proto::item::CBuyItemBack;
 
 use crystal_shared_proto::scene::SNpcResponse;
@@ -181,6 +182,7 @@ impl LoginConnection {
             let trimmed = line.trim();
 
             if trimmed.starts_with("[@") {
+                // New page label.
                 if let Some(end) = trimmed.find(']') {
                     let label_inner = &trimmed[1..end];
                     let key = label_inner.to_ascii_uppercase();
@@ -251,6 +253,7 @@ impl LoginConnection {
             let trimmed = line.trim();
 
             if trimmed.starts_with("[@") {
+                // New page label.
                 if let Some(end) = trimmed.find(']') {
                     let label_inner = &trimmed[1..end];
                     let key = label_inner.to_ascii_uppercase();
@@ -312,6 +315,7 @@ impl LoginConnection {
             let trimmed = line.trim();
 
             if trimmed.starts_with("[@") {
+                // New page label.
                 if let Some(end) = trimmed.find(']') {
                     let label_inner = &trimmed[1..end];
                     let key = label_inner.to_ascii_uppercase();
@@ -456,7 +460,7 @@ impl LoginConnection {
     /// selecting between `#SAY` and `#ELSESAY` text accordingly. Pages
     /// that do not contain any CHECKTIMER-based conditions, or whose
     /// conditions use other CheckType variants, will return None so that
-    /// the legacy `pages` map can be used instead.
+    /// the caller can fall back to the legacy script handling.
     fn render_npc_page_with_if(
         &self,
         script_path: &Path,
@@ -1735,6 +1739,7 @@ impl LoginConnection {
         let mut i: usize = 0;
         while i < lines.len() {
             let trimmed = lines[i].trim();
+
             if trimmed.to_ascii_uppercase().starts_with("[TRADE]") {
                 i += 1;
                 while i < lines.len() {
@@ -1882,37 +1887,189 @@ impl LoginConnection {
                     return;
                 }
 
-                let is_buy_panel = matches!(
-                    key_upper,
-                    "@BUY" | "@BUYNEW" | "@BUYSELL" | "@BUYSELLNEW"
-                );
-                let is_sell_only = key_upper == "@SELL";
+                let root_deploy = Path::new("./deploy/Envir/NPCs");
+                let root_plain = Path::new("./Envir/NPCs");
+                let root = if root_deploy.exists() { root_deploy } else { root_plain };
+                let mut maybe_page: Option<Vec<String>> = None;
+
+                if root.exists() {
+                    if let Some(script_path) = Self::find_npc_script_path(root, &npc.file_name) {
+                        tracing::debug!(
+                            "CallNPC dialog: using script path {:?} for npc_index={}",
+                            script_path,
+                            npc.index,
+                        );
+                        let (pages, moves) = match Self::load_npc_script_from_file(&script_path) {
+                            Ok(v) => v,
+                            Err(_) => {
+                                tracing::warn!("CallNPC: failed to load script file {:?}", script_path);
+                                return;
+                            }
+                        };
+
+                        let paid = Self::extract_paid_teleport_info(&script_path, &key);
+
+                        if let Some((map_name, tx, ty)) = moves.get(&key) {
+                            let map_name = map_name.clone();
+                            let tx = *tx;
+                            let ty = *ty;
+                            let mut dest_index: Option<i32> = None;
+
+                            if let Ok(idx) = map_name.parse::<i32>() {
+                                if self
+                                    .world_db
+                                    .map_infos
+                                    .iter()
+                                    .any(|m| m.index == idx)
+                                {
+                                    dest_index = Some(idx);
+                                }
+                            }
+
+                            if dest_index.is_none() {
+                                if let Some(info) = self
+                                    .world_db
+                                    .map_infos
+                                    .iter()
+                                    .find(|m| m.file_name.eq_ignore_ascii_case(map_name.as_str()))
+                                {
+                                    dest_index = Some(info.index);
+                                }
+                            }
+
+                            if let Some(map_index) = dest_index {
+                                if let Some((price, fail_label)) = paid {
+                                    if let Some(mut stats) = self.current_stats.clone() {
+                                        if stats.gold < price {
+                                            if let Some(fail_key) = fail_label {
+                                                maybe_page = pages.get(&fail_key).cloned();
+                                            }
+                                        } else {
+                                            stats.gold = stats.gold.saturating_sub(price);
+                                            if let (Some(ref account_id), Some(char_idx)) =
+                                                (self.account_id.as_ref(), self.current_char_index)
+                                            {
+                                                let _ = self
+                                                    .store
+                                                    .save_character_stats(account_id, char_idx, &stats);
+                                            }
+                                            self.current_stats = Some(stats.clone());
+
+                                            let lose = SLoseGold { gold: price as u32 };
+                                            if let Ok(raw) = lose.encode() {
+                                                out.push(Self::encode_raw(raw));
+                                            }
+
+                                            let x = tx;
+                                            let y = ty;
+
+                                            let events = {
+                                                let mut world = self.world.lock().unwrap();
+                                                world.handle_command(world::WorldCommand::Teleport {
+                                                    session_id: self.session_id,
+                                                    map_index,
+                                                    x,
+                                                    y,
+                                                })
+                                            };
+
+                                            let map_changed = self.handle_world_events(events, out);
+                                            if map_changed {
+                                                self.known_monsters.clear();
+                                                self.known_npcs.clear();
+                                                self.known_players.clear();
+                                                self.known_heroes.clear();
+                                                self.update_visibility(out);
+                                                return;
+                                            }
+                                            tracing::warn!(
+                                                "CallNPC teleport failed (no MapChanged event): npc_index={} key='{}' map_index={} x={} y={} (paid)",
+                                                npc.index,
+                                                key,
+                                                map_index,
+                                                x,
+                                                y,
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    let x = tx;
+                                    let y = ty;
+
+                                    let events = {
+                                        let mut world = self.world.lock().unwrap();
+                                        world.handle_command(world::WorldCommand::Teleport {
+                                            session_id: self.session_id,
+                                            map_index,
+                                            x,
+                                            y,
+                                        })
+                                    };
+
+                                    let map_changed = self.handle_world_events(events, out);
+                                    if map_changed {
+                                        self.known_monsters.clear();
+                                        self.known_npcs.clear();
+                                        self.known_players.clear();
+                                        self.known_heroes.clear();
+                                        self.update_visibility(out);
+                                        return;
+                                    }
+                                    tracing::warn!(
+                                        "CallNPC teleport failed (no MapChanged event): npc_index={} key='{}' map_index={} x={} y={}",
+                                        npc.index,
+                                        key,
+                                        map_index,
+                                        x,
+                                        y,
+                                    );
+                                }
+                            }
+                        }
+
+                        // Pick dialog page after processing actions (e.g. teleport).
+                        if key.eq_ignore_ascii_case("@MAIN") {
+                            if let Some(page_alt) = pages.get("@MAIN-1") {
+                                maybe_page = Some(page_alt.clone());
+                            } else if let Some(page) = pages.get(&key) {
+                                maybe_page = Some(page.clone());
+                            } else if let Some(page_main) = pages.get("@MAIN") {
+                                maybe_page = Some(page_main.clone());
+                            }
+                        } else if let Some(page) = pages.get(&key) {
+                            maybe_page = Some(page.clone());
+                        } else if let Some(page_main) = pages.get("@MAIN") {
+                            maybe_page = Some(page_main.clone());
+                        }
+                    }
+                }
+
+                if let Some(page_raw) = maybe_page {
+                    let page = self.expand_npc_placeholders(page_raw, None);
+                    let resp = SNpcResponse { page };
+                    if let Ok(raw) = resp.encode() {
+                        out.push(Self::encode_raw(raw));
+                    }
+                    return;
+                }
 
                 let mut shop_goods: Option<(Vec<UserItemData>, u8)> = None;
                 let mut send_npc_sell_only = false;
                 let mut send_npc_sell_after_goods = false;
 
-                if is_sell_only {
-                    send_npc_sell_only = true;
-                }
-
-                if is_buy_panel {
+                if key_upper == "@BUY" || key_upper == "@BUYNEW" || key_upper == "@BUYSELL" || key_upper == "@BUYSELLNEW" {
                     let mut goods_items = Vec::new();
                     let root_deploy = Path::new("./deploy/Envir/NPCs");
                     let root_plain = Path::new("./Envir/NPCs");
                     let root = if root_deploy.exists() { root_deploy } else { root_plain };
                     if root.exists() {
-                        if let Some(script_path) =
-                            Self::find_npc_script_path(root, &npc.file_name)
-                        {
+                        if let Some(script_path) = Self::find_npc_script_path(root, &npc.file_name) {
                             tracing::debug!(
                                 "CallNPC shop: using script path {:?} for npc_index={}",
                                 script_path,
                                 npc.index,
                             );
-                            if let Ok(specs) =
-                                Self::load_npc_trade_goods_from_file(&script_path)
-                            {
+                            if let Ok(specs) = Self::load_npc_trade_goods_from_file(&script_path) {
                                 tracing::debug!(
                                     "CallNPC shop: loaded {} trade specs from {:?}",
                                     specs.len(),
@@ -1958,12 +2115,12 @@ impl LoginConnection {
                                 );
                             }
                         }
+
+                        // PanelType.Buy
+                        shop_goods = Some((goods_items, 0));
                     }
 
-                    // PanelType.Buy
-                    shop_goods = Some((goods_items, 0));
-
-                    if matches!(key_upper, "@BUYSELL" | "@BUYSELLNEW") {
+                    if key_upper == "@BUYSELL" || key_upper == "@BUYSELLNEW" {
                         send_npc_sell_after_goods = true;
                     }
                 }
@@ -1989,373 +2146,23 @@ impl LoginConnection {
                     shop_goods = Some((goods_items, 1));
                 }
 
-                let root_deploy = Path::new("./deploy/Envir/NPCs");
-                let root_plain = Path::new("./Envir/NPCs");
-                let root = if root_deploy.exists() { root_deploy } else { root_plain };
-                let mut maybe_page: Option<Vec<String>> = None;
+                if let Some((goods, panel_type)) = shop_goods {
+                    let goods_bytes = Self::build_npc_goods_bytes(&goods, 1.0, panel_type, false).unwrap();
+                    let resp = SNpcGoods { goods_bytes };
+                    let raw = resp.encode();
+                    out.push(Self::encode_raw(raw));
+                }
 
-                if root.exists() {
-                    if let Some(script_path) = Self::find_npc_script_path(root, &npc.file_name) {
-                        tracing::debug!(
-                            "CallNPC dialog: using script path {:?} for npc_index={}",
-                            script_path,
-                            npc.index,
-                        );
-                        if let Ok((pages, moves)) = Self::load_npc_script_from_file(&script_path) {
-                            let paid = Self::extract_paid_teleport_info(&script_path, &key);
+                if send_npc_sell_only {
+                    let resp = SNpcSell;
+                    let raw = resp.encode();
+                    out.push(Self::encode_raw(raw));
+                }
 
-                            if let Some((map_name, tx, ty)) = moves.get(&key) {
-                                let mut dest_index: Option<i32> = None;
-
-                                if let Ok(idx) = map_name.parse::<i32>() {
-                                    if self
-                                        .world_db
-                                        .map_infos
-                                        .iter()
-                                        .any(|m| m.index == idx)
-                                    {
-                                        dest_index = Some(idx);
-                                    }
-                                }
-
-                                if dest_index.is_none() {
-                                    if let Some(info) = self
-                                        .world_db
-                                        .map_infos
-                                        .iter()
-                                        .find(|m| m.file_name.eq_ignore_ascii_case(map_name))
-                                    {
-                                        dest_index = Some(info.index);
-                                    }
-                                }
-
-                                if let Some(map_index) = dest_index {
-                                    if let Some((price, fail_label)) = paid {
-                                        if let Some(mut stats) = self.current_stats.clone() {
-                                            if stats.gold < price {
-                                                if let Some(fail_key) = fail_label {
-                                                    maybe_page = pages.get(&fail_key).cloned();
-                                                }
-                                            } else {
-                                                stats.gold = stats.gold.saturating_sub(price);
-                                                if let (Some(ref account_id), Some(char_idx)) =
-                                                    (self.account_id.as_ref(), self.current_char_index)
-                                                {
-                                                    let _ = self
-                                                        .store
-                                                        .save_character_stats(account_id, char_idx, &stats);
-                                                }
-                                                self.current_stats = Some(stats.clone());
-
-                                                let lose = SLoseGold { gold: price as u32 };
-                                                if let Ok(raw) = lose.encode() {
-                                                    out.push(Self::encode_raw(raw));
-                                                }
-
-                                                let x = *tx;
-                                                let y = *ty;
-
-                                                let events = {
-                                                    let mut world = self.world.lock().unwrap();
-                                                    world.handle_command(world::WorldCommand::Teleport {
-                                                        session_id: self.session_id,
-                                                        map_index,
-                                                        x,
-                                                        y,
-                                                    })
-                                                };
-
-                                                let map_changed = self.handle_world_events(events, out);
-                                                if map_changed {
-                                                    self.known_monsters.clear();
-                                                    self.known_npcs.clear();
-                                                    self.known_players.clear();
-                                                    self.known_heroes.clear();
-                                                    self.update_visibility(out);
-                                                }
-
-                                                return;
-                                            }
-                                        }
-                                    } else {
-                                        let x = *tx;
-                                        let y = *ty;
-
-                                        let events = {
-                                            let mut world = self.world.lock().unwrap();
-                                            world.handle_command(world::WorldCommand::Teleport {
-                                                session_id: self.session_id,
-                                                map_index,
-                                                x,
-                                                y,
-                                            })
-                                        };
-
-                                        let map_changed = self.handle_world_events(events, out);
-                                        if map_changed {
-                                                    self.known_monsters.clear();
-                                                    self.known_npcs.clear();
-                                                    self.known_players.clear();
-                                                    self.known_heroes.clear();
-                                                    self.update_visibility(out);
-                                                }
-
-                                        return;
-                                    }
-                                }
-                            }
-
-                            if let Some((roll_type, roll_page, auto_roll)) =
-                                Self::extract_roll_action(&script_path, &key)
-                            {
-                                // Mirror C# Envir.Random.Next(1, 7): sample an
-                                // integer in the inclusive range [1, 6].
-                                let mut rng = thread_rng();
-                                let result: i32 = rng.gen_range(1..=6);
-
-                                {
-                                    let mut world = self.world.lock().unwrap();
-                                    world.set_player_npc_data(
-                                        self.session_id,
-                                        "NPCRollResult",
-                                        result.to_string(),
-                                    );
-                                }
-
-                                let pkt = SRoll {
-                                    roll_type,
-                                    page: roll_page,
-                                    result,
-                                    auto_roll,
-                                };
-                                if let Ok(raw) = pkt.encode() {
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            }
-
-                            if let Some(url) =
-                                Self::extract_open_browser_url(&script_path, &key)
-                            {
-                                let pkt = SOpenBrowser { url };
-                                if let Ok(raw) = pkt.encode() {
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            }
-
-                            if let Some(sound_id) =
-                                Self::extract_play_sound(&script_path, &key)
-                            {
-                                let pkt = SPlaySound { sound: sound_id };
-                                if let Ok(raw) = pkt.encode() {
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            }
-
-                            // Global and per-player timers, mirroring the C#
-                            // ActionType.SetTimer/ExpireTimer behaviour.
-                            if let Some((timer_key, seconds, type_id, global)) =
-                                Self::extract_set_timer(&script_path, &key)
-                            {
-                                let mut world = self.world.lock().unwrap();
-                                if global {
-                                    // Global timer: key is "_-" + script key,
-                                    // only stored server-side and used by
-                                    // NPC CheckTimer; it is not sent to the
-                                    // client TimerDialog.
-                                    let full_key = format!("_-{}", timer_key);
-                                    world.set_timer(full_key, seconds, type_id);
-                                } else if let Some(name) =
-                                    world.player_name(self.session_id)
-                                {
-                                    // Per-player timer: key is
-                                    // "<PlayerName>-<ScriptKey>", stored in
-                                    // the shared timer map and also sent to
-                                    // the client so TimerDialog can track it.
-                                    let full_key = format!("{}-{}", name, timer_key);
-                                    world.set_timer(full_key.clone(), seconds, type_id);
-                                    drop(world);
-
-                                    let pkt = SSetTimer {
-                                        key: full_key,
-                                        type_id,
-                                        seconds,
-                                    };
-                                    if let Ok(raw) = pkt.encode() {
-                                        out.push(Self::encode_raw(raw));
-                                    }
-                                }
-                            }
-
-                            if let Some(expire_base_key) =
-                                Self::extract_expire_timer(&script_path, &key)
-                            {
-                                let mut world = self.world.lock().unwrap();
-
-                                // Global timer key uses the "_-" prefix.
-                                let global_key = format!("_-{}", expire_base_key);
-                                world.remove_timer(&global_key);
-
-                                if let Some(name) = world.player_name(self.session_id) {
-                                    // Per-player timer key uses the
-                                    // "<PlayerName>-<ScriptKey>" format.
-                                    let full_key =
-                                        format!("{}-{}", name, expire_base_key);
-                                    world.remove_timer(&full_key);
-                                    drop(world);
-
-                                    let pkt = SExpireTimer { key: full_key };
-                                    if let Ok(raw) = pkt.encode() {
-                                        out.push(Self::encode_raw(raw));
-                                    }
-                                }
-                            }
-
-                            // Special-case the storage page: when the player
-                            // clicks an [@STORAGE] entry, mirror the C# behaviour
-                            // of sending the current account Storage contents
-                            // followed by an NPCStorage packet to open the
-                            // warehouse dialog.
-                            if key_upper == "@STORAGE" {
-                                // Remember which NPC index opened the storage page so
-                                // that subsequent StoreItem/TakeBackItem requests can be
-                                // validated against NPC proximity, similar to C#
-                                // PlayerObject.NPCPage/NPCObjectID.
-                                self.current_storage_npc_id = Some(npc.index as u32);
-
-                                if let Some(ref account_id) = self.account_id {
-                                    let account_storage =
-                                        match self.store.load_account_storage(account_id) {
-                                            Ok(Some(s)) => s,
-                                            Ok(None) => AccountStorage {
-                                                slots: vec![None; 80],
-                                                has_expanded_storage: false,
-                                                expanded_storage_expiry_binary: 0,
-                                            },
-                                            Err(_) => AccountStorage {
-                                                slots: vec![None; 80],
-                                                has_expanded_storage: false,
-                                                expanded_storage_expiry_binary: 0,
-                                            },
-                                        };
-
-                                    let mut storage_bytes = Vec::new();
-                                    let has_storage_array = !account_storage.slots.is_empty();
-                                    let _ = write_bool(&mut storage_bytes, has_storage_array);
-                                    if has_storage_array {
-                                        let _ = write_i32_le(
-                                            &mut storage_bytes,
-                                            account_storage.slots.len() as i32,
-                                        );
-                                        for slot in &account_storage.slots {
-                                            let _ = write_bool(&mut storage_bytes, slot.is_some());
-                                            if let Some(item) = slot {
-                                                if let Ok(bytes) = item.encode_to_bytes() {
-                                                    storage_bytes
-                                                        .extend_from_slice(&bytes);
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    let storage_pkt = SUserStorage { storage_bytes };
-                                    if let Ok(raw) = storage_pkt.encode() {
-                                        out.push(Self::encode_raw(raw));
-                                    }
-
-                                    let npc_storage = SNpcStorage;
-                                    let raw = npc_storage.encode();
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            }
-
-                            // After executing any actions (teleport, timers, storage, shop, etc.),
-                            // choose which dialog page to send. If a fail label for paid teleport
-                            // has already populated maybe_page, honour that first; otherwise, try
-                            // the IF-aware renderer and fall back to the simple pages map.
-                            if maybe_page.is_none() {
-                                if let Some(page_if) = self.render_npc_page_with_if(&script_path, &key) {
-                                    maybe_page = Some(page_if);
-                                } else if key.eq_ignore_ascii_case("@MAIN") {
-                                    if let Some(page_alt) = pages.get("@MAIN-1") {
-                                        maybe_page = Some(page_alt.clone());
-                                    } else if let Some(page_main) = pages.get("@MAIN") {
-                                        maybe_page = Some(page_main.clone());
-                                    }
-                                } else if let Some(page) = pages.get(&key) {
-                                    maybe_page = Some(page.clone());
-                                }
-                            }
-
-                            if let Some(page_raw) = maybe_page {
-                                let page = self.expand_npc_placeholders(page_raw, None);
-                                let resp = SNpcResponse { page };
-                                if let Ok(raw) = resp.encode() {
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            }
-
-                            // Now send shop-related packets after the dialog response so that the
-                            // client has the NPC dialog open (NPCDialog.Visible == true) when
-                            // handling NPCGoods, matching the C# server behaviour.
-                            if let Some((goods_items, panel_type)) = shop_goods {
-                                // Ensure the client has ItemInfo definitions for all goods before
-                                // sending the NPCGoods list, similar to the C# server's CheckItem
-                                // behaviour.
-                                for item in &goods_items {
-                                    if let Some(info) = self
-                                        .world_db
-                                        .item_infos
-                                        .iter()
-                                        .find(|i| i.index == item.item_index)
-                                    {
-                                        if let Ok(pkt) = SNewItemInfo::from_item_info(info) {
-                                            if let Ok(raw) = pkt.encode() {
-                                                out.push(Self::encode_raw(raw));
-                                            }
-                                        }
-                                    } else {
-                                        tracing::warn!(
-                                            "CallNPC shop: goods item_index={} has no ItemInfoData when sending NewItemInfo; npc_index={}",
-                                            item.item_index,
-                                            npc.index,
-                                        );
-                                    }
-                                }
-
-                                let rate: f32 = (npc.rate as f32) / 100.0;
-                                if let Ok(bytes) = Self::build_npc_goods_bytes(
-                                    &goods_items,
-                                    rate,
-                                    panel_type,
-                                    false,
-                                ) {
-                                    let pkt = SNpcGoods { goods_bytes: bytes };
-                                    let raw = pkt.encode();
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            }
-
-                            if send_npc_sell_only || send_npc_sell_after_goods {
-                                let sell = SNpcSell;
-                                let raw = sell.encode();
-                                out.push(Self::encode_raw(raw));
-                            }
-
-                            if key_upper == "@REPAIR" {
-                                let rate: f32 = (npc.rate as f32) / 100.0;
-                                let pkt = SNpcRepair { rate };
-                                if let Ok(raw) = pkt.encode() {
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            } else if key_upper == "@SREPAIR" {
-                                let rate: f32 = (npc.rate as f32) / 100.0;
-                                let pkt = SNpcsRepair { rate };
-                                if let Ok(raw) = pkt.encode() {
-                                    out.push(Self::encode_raw(raw));
-                                }
-                            }
-                        }
-                    }
+                if send_npc_sell_after_goods {
+                    let resp = SNpcSell;
+                    let raw = resp.encode();
+                    out.push(Self::encode_raw(raw));
                 }
             }
         }
@@ -2394,16 +2201,16 @@ impl LoginConnection {
                 Err(_) => continue,
             };
 
+            let mut maybe_page: Option<Vec<String>> = None;
+
             if let Some((map_name, tx, ty)) = moves.get(&key) {
+                let map_name = map_name.clone();
+                let tx = *tx;
+                let ty = *ty;
                 let mut dest_index: Option<i32> = None;
 
                 if let Ok(idx) = map_name.parse::<i32>() {
-                    if self
-                        .world_db
-                        .map_infos
-                        .iter()
-                        .any(|m| m.index == idx)
-                    {
+                    if self.world_db.map_infos.iter().any(|m| m.index == idx) {
                         dest_index = Some(idx);
                     }
                 }
@@ -2440,13 +2247,41 @@ impl LoginConnection {
                         self.known_players.clear();
                         self.known_heroes.clear();
                         self.update_visibility(out);
+                        return;
                     }
+                    tracing::warn!(
+                        "Default NPC teleport failed (no MapChanged event): key='{}' map_index={} x={} y={}",
+                        key,
+                        map_index,
+                        x,
+                        y,
+                    );
+                } else {
+                    let x = *tx;
+                    let y = *ty;
 
-                    return;
+                    let events = {
+                        let mut world = self.world.lock().unwrap();
+                        world.handle_command(world::WorldCommand::Teleport {
+                            session_id: self.session_id,
+                            map_index: self.current_map_index,
+                            x,
+                            y,
+                        })
+                    };
+
+                    let map_changed = self.handle_world_events(events, out);
+                    if map_changed {
+                        self.known_monsters.clear();
+                        self.known_npcs.clear();
+                        self.known_players.clear();
+                        self.known_heroes.clear();
+                        self.update_visibility(out);
+                        return;
+                    }
                 }
             }
 
-            let mut maybe_page: Option<Vec<String>> = None;
             if key.eq_ignore_ascii_case("@MAIN") {
                 if let Some(page_alt) = pages.get("@MAIN-1") {
                     maybe_page = Some(page_alt.clone());
@@ -2455,6 +2290,8 @@ impl LoginConnection {
                 }
             } else if let Some(page) = pages.get(&key) {
                 maybe_page = Some(page.clone());
+            } else if let Some(page_main) = pages.get("@MAIN") {
+                maybe_page = Some(page_main.clone());
             }
 
             if let Some(page_raw) = maybe_page {
@@ -2469,12 +2306,6 @@ impl LoginConnection {
     }
 
     pub(crate) fn handle_repair_item(&mut self, msg: CRepairItem, out: &mut Vec<Vec<u8>>) {
-        if self.stage != Stage::InGame {
-            return;
-        }
-
-        // Send SRepairItem response immediately (mirroring C# behavior)
-        use crystal_shared_proto::item::SRepairItem;
         let pkt = SRepairItem {
             unique_id: msg.unique_id,
         };
@@ -2786,7 +2617,7 @@ impl LoginConnection {
         // Refresh inventory
         let refresh = crystal_shared_proto::user::SUserSlotsRefresh {
             inventory: inv.slots,
-            equipment: eq.slots,
+            equipment: vec![], // Equipment unchanged
         };
         if let Ok(raw) = refresh.encode() {
             out.push(Self::encode_raw(raw));

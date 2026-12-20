@@ -84,6 +84,22 @@ static PET_TEMPLATES: Lazy<HashMap<PetKind, PetTemplate>> = Lazy::new(|| {
         },
     );
 
+    map.insert(
+        PetKind::WizardTamed,
+        PetTemplate {
+            kind: PetKind::WizardTamed,
+            monster_index: 9,
+            monster_name: "BoneFamiliar",
+            max_count_per_owner: 5,
+            life_time_ms: 0,
+            follow_distance: 3,
+            leash_distance: 16,
+            attack_range: 1,
+            primary_skill: PetSkillId::SkeletonMelee,
+            persistent: false,
+        },
+    );
+
     map
 });
 

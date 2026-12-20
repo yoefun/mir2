@@ -490,6 +490,12 @@ impl<P: WorldProvider> World<P> {
             return;
         }
 
+        if spell == Spell::ElectricShock as u8 {
+            use crate::world::skills::wizard::cast_electric_shock;
+            cast_electric_shock(self, session_id, spell, direction, target_id, x, y, events);
+            return;
+        }
+
         if spell == Spell::SlashingBurst as u8 {
             use crate::world::skills::warrior::cast_slashing_burst;
             cast_slashing_burst(self, session_id, spell, direction, x, y, events);

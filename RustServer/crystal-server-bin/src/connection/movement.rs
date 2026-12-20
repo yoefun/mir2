@@ -1393,6 +1393,26 @@ impl LoginConnection {
                         );
                     }
                 }
+                world::WorldEvent::ObjectName {
+                    object_id,
+                    map_index,
+                    x,
+                    y,
+                    name,
+                } => {
+                    use crystal_shared_proto::scene::SObjectName;
+
+                    let pkt = SObjectName {
+                        object_id: object_id as u32,
+                        name,
+                    };
+
+                    if let Ok(raw) = pkt.encode() {
+                        let bytes = Self::encode_raw(raw);
+                        out.push(bytes.clone());
+                        self.enqueue_for_viewers(map_index, x, y, bytes);
+                    }
+                }
                 world::WorldEvent::MapItemRemoved {
                     object_id,
                     map_index,

@@ -108,6 +108,10 @@ impl LoginConnection {
 
     #[allow(dead_code)]
     pub(crate) fn send_monsters_for_map(&self, map_index: i32, out: &mut Vec<Vec<u8>>) {
+        let now_ms = {
+            let world = self.world.lock().unwrap();
+            world.current_time_ms()
+        };
         let monsters = {
             let world = self.world.lock().unwrap();
             world.monsters_for_map(map_index)
@@ -182,7 +186,11 @@ impl LoginConnection {
                     skeleton: false,
                     poison: 0,
                     hidden: false,
-                    shock_time: 0,
+                    shock_time: if monster.shock_time_ms > 0 {
+                        monster.shock_time_ms.saturating_sub(now_ms).max(0)
+                    } else {
+                        0
+                    },
                     binding_shot_center: false,
                     extra,
                     extra_byte: 0,
@@ -231,6 +239,10 @@ impl LoginConnection {
 
         let range = Self::DATA_RANGE;
         let map_index = self.current_map_index;
+        let now_ms = {
+            let world = self.world.lock().unwrap();
+            world.current_time_ms()
+        };
 
         // Monsters in view. Start with the generic visibility query based on
         // DATA_RANGE around the player.
@@ -340,7 +352,11 @@ impl LoginConnection {
                         skeleton: false,
                         poison: 0,
                         hidden: false,
-                        shock_time: 0,
+                        shock_time: if monster.shock_time_ms > 0 {
+                            monster.shock_time_ms.saturating_sub(now_ms).max(0)
+                        } else {
+                            0
+                        },
                         binding_shot_center: false,
                         extra,
                         extra_byte: 0,

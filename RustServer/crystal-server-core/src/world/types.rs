@@ -911,9 +911,8 @@ pub enum PetKind {
     TaoistShinsu = 0,
     TaoistHolyDeva = 1,
     ArcherVampire = 2,
-    ArcherToad = 3,
-    ArcherSnakes = 4,
-    TaoistSkeleton = 5,
+    WizardTamed = 3,
+    TaoistSkeleton = 4,
 }
 
 impl PetKind {
@@ -922,9 +921,8 @@ impl PetKind {
             0 => Some(PetKind::TaoistShinsu),
             1 => Some(PetKind::TaoistHolyDeva),
             2 => Some(PetKind::ArcherVampire),
-            3 => Some(PetKind::ArcherToad),
-            4 => Some(PetKind::ArcherSnakes),
-            5 => Some(PetKind::TaoistSkeleton),
+            3 => Some(PetKind::WizardTamed),
+            4 => Some(PetKind::TaoistSkeleton),
             _ => None,
         }
     }

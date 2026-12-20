@@ -1129,6 +1129,27 @@ impl<P: WorldProvider> World<P> {
                     continue;
                 }
 
+	            if monster.is_pet
+	                && monster.pet_kind == Some(crate::world::types::PetKind::WizardTamed)
+	                && monster.tame_until_ms > 0
+	                && now_ms >= monster.tame_until_ms
+	            {
+	                monster.is_pet = false;
+	                monster.owner_session_id = None;
+	                monster.pet_kind = None;
+	                monster.tame_until_ms = 0;
+
+	                if let Some(info) = self.provider.get_monster_info(monster.monster_index) {
+	                    events.push(WorldEvent::ObjectName {
+	                        object_id: monster.id,
+	                        map_index,
+	                        x: monster.x,
+	                        y: monster.y,
+	                        name: info.name.clone(),
+	                    });
+	                }
+	            }
+
                 let (ai, view_range, move_speed, attack_speed) = {
                     let Some(info) = self.provider.get_monster_info(monster.monster_index) else {
                         monster.ai_state = MonsterAiState::Idle;
@@ -2881,6 +2902,7 @@ impl<P: WorldProvider> World<P> {
                     special_mode_action_time_ms: 0,
                     dead: false,
                     dead_until_ms: 0,
+                    tame_until_ms: 0,
                     poisons: Vec::new(),
                     current_poison_mask: 0,
                 });

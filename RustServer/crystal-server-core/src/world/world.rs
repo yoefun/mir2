@@ -338,6 +338,13 @@ pub enum WorldEvent {
         session_id: SessionId,
         effect: u8,
     },
+    ObjectName {
+        object_id: u64,
+        map_index: i32,
+        x: i32,
+        y: i32,
+        name: String,
+    },
     ObjectStruck {
         attacker_id: SessionId,
         target_id: u64,
@@ -4445,6 +4452,7 @@ impl<P: WorldProvider> World<P> {
             special_mode_action_time_ms: 0,
             dead: false,
             dead_until_ms: 0,
+            tame_until_ms: 0,
             poisons: Vec::new(),
             current_poison_mask: 0,
         };

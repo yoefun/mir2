@@ -1891,6 +1891,262 @@ pub fn cast_ice_thrust<P: WorldProvider>(
     let _ = map_index;
 }
 
+pub fn cast_electric_shock<P: WorldProvider>(
+    world: &mut World<P>,
+    session_id: SessionId,
+    _spell: u8,
+    direction: u8,
+    target_id: u32,
+    x: i32,
+    y: i32,
+    events: &mut Vec<WorldEvent>,
+) {
+    let spell_id = Spell::ElectricShock as u8;
+
+    let (map_index, caster_x, caster_y, caster_level, magic_level) = {
+        let player = match world.players.get_mut(&session_id) {
+            Some(p) => p,
+            None => return,
+        };
+
+        let now_ms = world.time_ms;
+        if player.dead || (player.next_action_time_ms != 0 && now_ms < player.next_action_time_ms) {
+            return;
+        }
+
+        let magic = match player.magics.iter().find(|m| m.spell == spell_id) {
+            Some(m) => m,
+            None => return,
+        };
+
+        let level = magic.level;
+        let cost = match compute_magic_mana_cost(&world.provider, &player.stats.total, spell_id, level) {
+            Some(c) => c,
+            None => return,
+        };
+
+        if player.mp < cost {
+            return;
+        }
+
+        player.mp -= cost;
+        player.direction = direction;
+        player.next_action_time_ms = now_ms.saturating_add(600);
+
+        (player.map_index, player.x, player.y, player.level, level)
+    };
+
+    let target_monster_id: Option<u64> = {
+        match world.monsters.get(&map_index) {
+            Some(monsters) => {
+                if target_id != 0 {
+                    monsters
+                        .iter()
+                        .find(|m| m.hp > 0 && m.id == target_id as u64)
+                        .map(|m| m.id)
+                } else {
+                    monsters
+                        .iter()
+                        .find(|m| m.hp > 0 && m.x == x && m.y == y)
+                        .map(|m| m.id)
+                }
+            }
+            None => None,
+        }
+    };
+
+    events.push(WorldEvent::ObjectMagic {
+        session_id,
+        map_index,
+        x: caster_x,
+        y: caster_y,
+        direction,
+        spell: spell_id,
+        level: magic_level,
+        target_id,
+        target_x: x,
+        target_y: y,
+    });
+    events.push(WorldEvent::Magic {
+        session_id,
+        spell_id,
+        target_id,
+        x,
+        y,
+        cast: true,
+        level: magic_level,
+        secondary_target_ids: Vec::new(),
+    });
+    world.record_magic_cast_time(session_id, spell_id);
+    events.push(WorldEvent::MagicCast { session_id, spell_id });
+
+    let Some(target_monster_id) = target_monster_id else {
+        return;
+    };
+
+    if !world.can_attack_monster(session_id, map_index, target_monster_id) {
+        return;
+    }
+
+    let (target_monster_index, target_level, can_tame, max_hp, has_master, is_own_pet, respawn_index) = {
+        match world.monsters.get(&map_index) {
+            Some(monsters) => {
+                let m = match monsters.iter().find(|m| m.id == target_monster_id && m.hp > 0) {
+                    Some(m) => m,
+                    None => return,
+                };
+                let info = match world.provider.get_monster_info(m.monster_index) {
+                    Some(i) => i,
+                    None => return,
+                };
+                (
+                    m.monster_index,
+                    info.level,
+                    info.can_tame,
+                    info.stats.get(Stat::HP).max(1),
+                    m.owner_session_id.is_some(),
+                    m.owner_session_id == Some(session_id),
+                    m.respawn_index,
+                )
+            }
+            None => return,
+        }
+    };
+
+    // C#: if (Random.Next(4 - magic.Level) > 0) { if (Random.Next(2) == 0) LevelMagic(magic); return; }
+    // ElectricShock's core logic only runs when this early roll passes.
+    {
+        let mut rng = thread_rng();
+        let roll_range = 4_i32.saturating_sub(magic_level as i32).max(1);
+        if rng.gen_range(0..roll_range) > 0 {
+            if rng.gen_range(0..2) == 0 {
+                world.level_up_magic_for_player(session_id, spell_id, events);
+            }
+            return;
+        }
+    }
+
+    // C#: LevelMagic(magic);
+    world.level_up_magic_for_player(session_id, spell_id, events);
+
+    // C#: if (target.Master == this) { target.ShockTime = ...; target.Target = null; return; }
+    // C#: if (Random.Next(2) > 0) { target.ShockTime = ...; target.Target = null; return; }
+    {
+        let mut rng = thread_rng();
+        if is_own_pet || rng.gen_range(0..2) > 0 {
+            let shock_ms = (magic_level as i64 * 5 + 10) * 1000;
+            if let Some(monsters) = world.monsters.get_mut(&map_index) {
+                if let Some(m) = monsters.iter_mut().find(|m| m.id == target_monster_id) {
+                    m.shock_time_ms = world.time_ms.saturating_add(shock_ms);
+                    m.target_session_id = None;
+                }
+            }
+            return;
+        }
+    }
+
+    if target_level as u16 > caster_level.saturating_add(2) || !can_tame {
+        return;
+    }
+
+    let mut rng = thread_rng();
+
+    let roll_max = caster_level as i32 + 20 + magic_level as i32 * 5;
+    if roll_max > 0 && rng.gen_range(0..roll_max) <= target_level as i32 + 10 {
+        if rng.gen_range(0..5) > 0 && !has_master {
+            if let Some(monsters) = world.monsters.get_mut(&map_index) {
+                if let Some(m) = monsters.iter_mut().find(|m| m.id == target_monster_id) {
+                    m.rage_time_ms = world
+                        .time_ms
+                        .saturating_add((rng.gen_range(10..30) as i64) * 1000);
+                    m.target_session_id = None;
+                }
+            }
+        }
+        return;
+    }
+
+    // C#: var petBonus = Globals.MaxPets - 3; if (Pets.Count(...) >= magic.Level + petBonus) return;
+    const MAX_PETS: usize = 5;
+    let pet_bonus = MAX_PETS.saturating_sub(3);
+    let pet_limit = magic_level as usize + pet_bonus;
+    let alive_pets = world
+        .monsters
+        .values()
+        .flat_map(|ms| ms.iter())
+        .filter(|m| m.is_pet && m.owner_session_id == Some(session_id) && !m.dead && m.hp > 0)
+        .count();
+    if alive_pets >= pet_limit {
+        return;
+    }
+
+    let mut rate = (max_hp / 100).max(0);
+    if rate <= 2 {
+        rate = 2;
+    } else {
+        rate = rate.saturating_mul(2);
+    }
+    if rate <= 0 {
+        return;
+    }
+    if rng.gen_range(0..rate) != 0 {
+        return;
+    }
+
+    let pet_save = crate::world::configs::setup_config().game.pet_save;
+
+    if let Some(monsters) = world.monsters.get_mut(&map_index) {
+        if let Some(m) = monsters.iter_mut().find(|m| m.id == target_monster_id) {
+            if respawn_index != 0 {
+                if let Some(runtimes) = world.respawns.get_mut(&map_index) {
+                    if let Some(rt) = runtimes
+                        .iter_mut()
+                        .find(|rt| rt.info.respawn_index == respawn_index)
+                    {
+                        if rt.current_count > 0 {
+                            rt.current_count -= 1;
+                        }
+                    }
+                }
+                m.respawn_index = 0;
+            }
+
+            m.is_pet = true;
+            m.owner_session_id = Some(session_id);
+            m.pet_kind = Some(crate::world::types::PetKind::WizardTamed);
+            m.target_session_id = None;
+            m.rage_time_ms = 0;
+            m.shock_time_ms = 0;
+            m.hallucination_time_ms = 0;
+            m.tame_until_ms = if pet_save {
+                0
+            } else {
+                world.time_ms.saturating_add(3_600_000)
+            };
+
+            if let Some(info) = world.provider.get_monster_info(target_monster_index) {
+                let owner_name = world
+                    .players
+                    .get(&session_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                let name = if owner_name.is_empty() {
+                    info.name.clone()
+                } else {
+                    format!("{}({})", info.name, owner_name)
+                };
+                events.push(WorldEvent::ObjectName {
+                    object_id: m.id,
+                    map_index,
+                    x: m.x,
+                    y: m.y,
+                    name,
+                });
+            }
+        }
+    }
+}
+
 /// Cast Repulsion skill - pushes back targets within 1-tile radius
 /// C#: HumanObject.Repulsion - pushes targets away from caster
 pub fn cast_repulsion<P: WorldProvider>(
